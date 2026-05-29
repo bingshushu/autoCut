@@ -98,6 +98,28 @@ class SegmentMapperTests(unittest.TestCase):
         self.assertEqual(mapped[0]["startMs"], 1000)
         self.assertEqual(mapped[0]["endMs"], 2000)
 
+    def test_map_tokens_does_not_bleed_past_asr_sentence_end(self) -> None:
+        """Regression: padded alignment must not stretch to the next sentence (~9.8s)."""
+        segments = [
+            InputSegment(
+                text="别这个少言超可惜一个 ID 只能耗几单。",
+                start_ms=130,
+                end_ms=3370,
+            ),
+        ]
+        # Fewer tokens than chars — old code repeated 9890ms for trailing chars.
+        tokens = [
+            AlignedToken(text="别", start_ms=1970, end_ms=2100),
+            AlignedToken(text="这", start_ms=2100, end_ms=2200),
+            AlignedToken(text="个", start_ms=2200, end_ms=2300),
+            AlignedToken(text="单", start_ms=9890, end_ms=9890),
+        ]
+
+        mapped = map_tokens_to_segments(segments, tokens)
+
+        self.assertLessEqual(mapped[0]["endMs"], 3620)
+        self.assertLessEqual(mapped[0]["words"][-1]["endMs"], 3620)
+
 
 if __name__ == "__main__":
     unittest.main()

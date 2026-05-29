@@ -9,9 +9,11 @@ from runtime_env import FUNASR_ALIGN_MODEL, FUNASR_ALIGN_REVISION, configure_run
 from segment_mapper import (
     AlignedToken,
     InputSegment,
-    build_full_text,
+    clamp_segment_dict,
     map_tokens_to_segments,
+    normalize_text,
     parse_fa_zh_result,
+    sanitize_input_segment,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,17 +59,44 @@ class FaZhAligner:
 
         from audio_utils import write_text_file
 
-        full_text, _ = build_full_text(segments)
-        if not full_text.strip():
-            return map_tokens_to_segments(segments, [])
+        output: list[dict[str, Any]] = []
+        for segment in segments:
+            cleaned = sanitize_input_segment(segment)
+            text = normalize_text(cleaned.text)
+            if not text:
+                output.append(
+                    {
+                        "text": cleaned.text,
+                        "startMs": cleaned.start_ms,
+                        "endMs": cleaned.end_ms,
+                        "words": cleaned.words or [],
+                    }
+                )
+                continue
 
-        text_path = write_text_file(full_text)
-        result = self._model.generate(
-            input=(wav_path, text_path),
-            data_type=("sound", "text"),
-        )
-        tokens: list[AlignedToken] = parse_fa_zh_result(result)
-        if not tokens:
-            logger.warning("fa-zh returned no tokens; falling back to Whisper timestamps")
-            return map_tokens_to_segments(segments, [])
-        return map_tokens_to_segments(segments, tokens)
+            text_path = write_text_file(text)
+            result = self._model.generate(
+                input=(wav_path, text_path),
+                data_type=("sound", "text"),
+            )
+            tokens: list[AlignedToken] = parse_fa_zh_result(result)
+            if not tokens:
+                logger.warning(
+                    "fa-zh returned no tokens for segment; keeping ASR timestamps: %s",
+                    cleaned.text[:40],
+                )
+                mapped = map_tokens_to_segments([cleaned], [])
+            else:
+                mapped = map_tokens_to_segments([cleaned], tokens)
+            if mapped:
+                output.append(clamp_segment_dict(mapped[0], cleaned))
+            else:
+                output.append(
+                    {
+                        "text": cleaned.text,
+                        "startMs": cleaned.start_ms,
+                        "endMs": cleaned.end_ms,
+                        "words": cleaned.words or [],
+                    }
+                )
+        return output

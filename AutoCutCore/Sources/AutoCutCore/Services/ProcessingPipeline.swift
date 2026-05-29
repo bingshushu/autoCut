@@ -16,9 +16,6 @@ public struct ProcessingPipeline: Sendable {
         onProgress: PipelineProgressHandler? = nil
     ) async throws -> AlignmentResult {
         let aligner = AlignmentService(settings: settings, apiKey: apiKey)
-        let segmentRefiner = SegmentRefiner()
-        let continuityValidator = TakeContinuityValidator()
-        let transcriptRefiner = TranscriptRefiner()
         let planner = EditPlanner()
 
         let mode = CaptureMode.inferred(videoCount: transcripts.count)
@@ -43,48 +40,20 @@ public struct ProcessingPipeline: Sendable {
                 artifactStore: artifactStore,
                 onProgress: onProgress
             )
-            let llmRefined = segmentRefiner.refine(llmRaw, transcripts: transcripts)
             await logger?.log(
                 level: .info,
                 category: "pipeline",
-                step: .refineSegments,
-                message: "SegmentRefiner 完成",
+                step: .llmAlign,
+                message: "LLM 选片完成",
                 metadata: [
-                    "rawSegmentCount": "\(llmRaw.segments.count)",
-                    "refinedSegmentCount": "\(llmRefined.segments.count)",
-                    "discardedCount": "\(llmRefined.discarded?.count ?? 0)",
-                ]
-            )
-
-            let continuity = continuityValidator.validate(llmRefined, transcripts: transcripts)
-            if let store = artifactStore {
-                _ = try? store.write(continuity.response, fileName: "04_llm_continuity.json")
-            }
-            await logger?.log(
-                level: .info,
-                category: "pipeline",
-                step: .refineSegments,
-                message: "TakeContinuityValidator 完成",
-                metadata: [
-                    "segmentCount": "\(continuity.response.segments.count)",
-                    "recoveredCount": "\(continuity.recoveries.count)",
-                ]
-            )
-
-            let refinedTranscripts = transcriptRefiner.refine(transcripts)
-            await logger?.log(
-                level: .info,
-                category: "pipeline",
-                step: .refineSegments,
-                message: "TranscriptRefiner 完成",
-                metadata: [
-                    "incompleteTakeCount": "\(refinedTranscripts.incompleteTakeAsrIds.count)",
+                    "segmentCount": "\(llmRaw.segments.count)",
+                    "discardedCount": "\(llmRaw.discarded?.count ?? 0)",
                 ]
             )
 
             var plan = planner.buildCutPlan(
-                llmResponse: continuity.response,
-                transcripts: refinedTranscripts.transcripts,
+                llmResponse: llmRaw,
+                transcripts: transcripts,
                 gapMs: 0
             )
 
@@ -95,50 +64,30 @@ public struct ProcessingPipeline: Sendable {
                     step: .buildCutPlan,
                     message: "大模型方案无有效片段，回退 ASR 顺序"
                 )
-                plan = planner.fallbackPlanFromASR(
-                    transcripts: refinedTranscripts.transcripts,
-                    gapMs: 0
-                )
+                plan = planner.fallbackPlanFromASR(transcripts: transcripts, gapMs: 0)
                 return AlignmentResult(
                     cutPlan: plan,
                     source: .asrFallback,
                     llmRawResponse: llmRaw,
-                    llmRefinedResponse: llmRefined,
-                    llmContinuityResponse: continuity.response,
                     fallbackReason: "大模型返回的方案无有效片段，已改用 ASR 顺序回退"
                 )
-            }
-
-            let diagnostics = ClipDiagnosticsBuilder.build(
-                plan: plan,
-                transcripts: refinedTranscripts.transcripts,
-                recoveries: continuity.recoveries,
-                incompleteTakeAsrIds: refinedTranscripts.incompleteTakeAsrIds
-            )
-            if let store = artifactStore {
-                _ = try? store.write(diagnostics, fileName: "06_clip_diagnostics.json")
             }
 
             await logger?.log(
                 level: .info,
                 category: "pipeline",
                 step: .buildCutPlan,
-                message: "CutPlan 构建完成",
+                message: "CutPlan 构建完成（沿用 LLM 选片）",
                 metadata: [
                     "segmentCount": "\(plan.segments.count)",
                     "durationSeconds": String(format: "%.2f", plan.totalDurationMs / 1000),
-                    "recoveredCount": "\(continuity.recoveries.count)",
-                    "incompleteTakeCount": "\(refinedTranscripts.incompleteTakeAsrIds.count)",
                 ]
             )
 
             return AlignmentResult(
                 cutPlan: plan,
                 source: .deepSeek,
-                llmRawResponse: llmRaw,
-                llmRefinedResponse: llmRefined,
-                llmContinuityResponse: continuity.response,
-                clipDiagnostics: diagnostics
+                llmRawResponse: llmRaw
             )
         } catch {
             await logger?.logError(
@@ -147,18 +96,7 @@ public struct ProcessingPipeline: Sendable {
                 message: "大模型编排失败，回退 ASR 顺序",
                 error: error
             )
-            let refinedTranscripts = transcriptRefiner.refine(transcripts)
-            let fallback = planner.fallbackPlanFromASR(
-                transcripts: refinedTranscripts.transcripts,
-                gapMs: 0
-            )
-            let diagnostics = ClipDiagnosticsBuilder.build(
-                plan: fallback,
-                transcripts: refinedTranscripts.transcripts
-            )
-            if let store = artifactStore {
-                _ = try? store.write(diagnostics, fileName: "06_clip_diagnostics.json")
-            }
+            let fallback = planner.fallbackPlanFromASR(transcripts: transcripts, gapMs: 0)
             await logger?.log(
                 level: .warn,
                 category: "pipeline",
@@ -169,7 +107,6 @@ public struct ProcessingPipeline: Sendable {
             return AlignmentResult(
                 cutPlan: fallback,
                 source: .asrFallback,
-                clipDiagnostics: diagnostics,
                 fallbackReason: LLMRequestSupport.pipelineFallbackReason(for: error)
             )
         }

@@ -248,6 +248,7 @@ struct PipelineStepsView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     PipelineStepsView(
         steps: [
@@ -272,3 +273,4 @@ struct PipelineStepsView: View {
     .padding()
     .frame(width: 520)
 }
+#endif

@@ -1,18 +1,9 @@
 import Foundation
 
 public struct EditPlanner: Sendable {
-    private struct ClipSlice {
-        let asrIds: [Int]
-        let sourceStartMs: Double
-        let sourceEndMs: Double
-        let scriptText: String
-    }
-
-    /// LLM 已选句子的最短 clip 时长；低于此值才视为无效片段。
-    private static let minSelectedClipDurationMs: Double = 200
-
     public init() {}
 
+    /// 按 LLM 选片结果（03）直接生成 CutPlan，不再做连续性恢复 / 词级裁剪 / 最短时长过滤。
     public func buildCutPlan(
         llmResponse: LLMCutPlanResponse,
         transcripts: [VideoTranscript],
@@ -27,38 +18,37 @@ public struct EditPlanner: Sendable {
         var segments: [CutSegment] = []
 
         for (index, item) in sorted.enumerated() {
-            let slices = buildClipSlices(for: item, asrById: asrById)
+            let bounds = sourceBounds(for: item, asrById: asrById)
+            guard bounds.endMs > bounds.startMs else { continue }
+
             let videoPath = pathByFile[item.videoFile] ?? transcripts.first?.videoPath ?? ""
+            let scriptText = scriptText(for: item, asrById: asrById)
 
             var reasonParts: [String] = []
             if let theme = item.theme, !theme.isEmpty { reasonParts.append(theme) }
             if let reason = item.reason, !reason.isEmpty { reasonParts.append(reason) }
             let reason = reasonParts.joined(separator: " · ")
 
-            for slice in slices {
-                let bounds = resolveClipBounds(slice: slice, asrById: asrById)
-                guard bounds.endMs - bounds.startMs >= Self.minSelectedClipDurationMs else { continue }
+            let duration = bounds.endMs - bounds.startMs
+            let targetStart = timelineMs
+            let targetEnd = timelineMs + duration
+            timelineMs = targetEnd + gapMs
 
-                let targetStart = timelineMs
-                let targetEnd = timelineMs + (bounds.endMs - bounds.startMs)
-                timelineMs = targetEnd + gapMs
-
-                segments.append(
-                    CutSegment(
-                        scriptIndex: item.scriptIndex ?? index,
-                        scriptText: slice.scriptText,
-                        videoFile: item.videoFile,
-                        videoPath: videoPath,
-                        sourceStartMs: bounds.startMs,
-                        sourceEndMs: bounds.endMs,
-                        targetStartMs: targetStart,
-                        targetEndMs: targetEnd,
-                        confidence: item.confidence ?? 0.8,
-                        reason: reason,
-                        asrIds: slice.asrIds.isEmpty ? nil : slice.asrIds
-                    )
+            segments.append(
+                CutSegment(
+                    scriptIndex: item.scriptIndex ?? index,
+                    scriptText: scriptText,
+                    videoFile: item.videoFile,
+                    videoPath: videoPath,
+                    sourceStartMs: bounds.startMs,
+                    sourceEndMs: bounds.endMs,
+                    targetStartMs: targetStart,
+                    targetEndMs: targetEnd,
+                    confidence: item.confidence ?? 0.8,
+                    reason: reason,
+                    asrIds: item.asrIds
                 )
-            }
+            )
         }
 
         let discarded = (llmResponse.discarded ?? []).map { item in
@@ -83,38 +73,28 @@ public struct EditPlanner: Sendable {
         var segments: [CutSegment] = []
 
         let allSegments = transcripts.flatMap(\.segments).sorted { $0.startMs < $1.startMs }
-        let asrById = Dictionary(uniqueKeysWithValues: allSegments.map { ($0.id, $0) })
 
         for asrSeg in allSegments {
             let duration = asrSeg.endMs - asrSeg.startMs
             guard duration >= 1200 else { continue }
 
-            let slice = ClipSlice(
-                asrIds: [asrSeg.id],
-                sourceStartMs: asrSeg.startMs,
-                sourceEndMs: asrSeg.endMs,
-                scriptText: AsrTextCleaner.displayText(asrSeg.text)
-            )
-            let bounds = resolveClipBounds(slice: slice, asrById: asrById)
-            let paddedDuration = bounds.endMs - bounds.startMs
-            guard paddedDuration >= 800 else { continue }
-
             let targetStart = timelineMs
-            let targetEnd = timelineMs + paddedDuration
+            let targetEnd = timelineMs + duration
             timelineMs = targetEnd + gapMs
 
             segments.append(
                 CutSegment(
                     scriptIndex: segments.count,
-                    scriptText: slice.scriptText,
+                    scriptText: AsrTextCleaner.displayText(asrSeg.text),
                     videoFile: asrSeg.videoFile,
                     videoPath: pathByFile[asrSeg.videoFile] ?? "",
-                    sourceStartMs: bounds.startMs,
-                    sourceEndMs: bounds.endMs,
+                    sourceStartMs: asrSeg.startMs,
+                    sourceEndMs: asrSeg.endMs,
                     targetStartMs: targetStart,
                     targetEndMs: targetEnd,
                     confidence: 0.45,
-                    reason: "ASR 顺序回退"
+                    reason: "ASR 顺序回退",
+                    asrIds: [asrSeg.id]
                 )
             )
         }
@@ -135,58 +115,35 @@ public struct EditPlanner: Sendable {
         return updated
     }
 
-    private func resolveClipBounds(
-        slice: ClipSlice,
+    private func sourceBounds(
+        for item: LLMCutPlanResponse.Segment,
         asrById: [Int: TranscriptSegment]
     ) -> (startMs: Double, endMs: Double) {
-        let matched = slice.asrIds.compactMap { asrById[$0] }.sorted { $0.startMs < $1.startMs }
-        guard let first = matched.first else {
-            return (slice.sourceStartMs, slice.sourceEndMs)
+        var startMs = item.sourceStartMs
+        var endMs = item.sourceEndMs
+        if endMs > startMs {
+            return (startMs, endMs)
         }
 
-        if matched.count == 1 {
-            let bounds = WordSpeechAnalyzer.clipBounds(for: first)
-            return (bounds.startMs, bounds.endMs)
+        let matched = (item.asrIds ?? []).compactMap { asrById[$0] }
+        guard !matched.isEmpty else {
+            return (startMs, endMs)
         }
 
-        let startMs = matched
-            .map { WordSpeechAnalyzer.clipBounds(for: $0).startMs }
-            .min() ?? slice.sourceStartMs
-        let endMs = matched
-            .map { WordSpeechAnalyzer.clipBounds(for: $0).endMs }
-            .max() ?? slice.sourceEndMs
+        startMs = matched.map(\.startMs).min() ?? startMs
+        endMs = matched.map(\.endMs).max() ?? endMs
         return (startMs, endMs)
     }
 
-    private func buildClipSlices(
+    private func scriptText(
         for item: LLMCutPlanResponse.Segment,
         asrById: [Int: TranscriptSegment]
-    ) -> [ClipSlice] {
-        guard let ids = item.asrIds, !ids.isEmpty else {
-            let text = item.spokenText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return [
-                ClipSlice(
-                    asrIds: [],
-                    sourceStartMs: item.sourceStartMs,
-                    sourceEndMs: item.sourceEndMs,
-                    scriptText: text
-                ),
-            ]
+    ) -> String {
+        let spoken = item.spokenText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !spoken.isEmpty {
+            return spoken
         }
-
-        return ids.compactMap { id in
-            guard let asr = asrById[id] else { return nil }
-            let spoken = item.spokenText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let scriptText = ids.count == 1 && !spoken.isEmpty
-                ? spoken
-                : AsrTextCleaner.displayText(asr.text)
-            return ClipSlice(
-                asrIds: [id],
-                sourceStartMs: asr.startMs,
-                sourceEndMs: asr.endMs,
-                scriptText: scriptText
-            )
-        }
-        .sorted { $0.sourceStartMs < $1.sourceStartMs }
+        let texts = (item.asrIds ?? []).compactMap { asrById[$0] }.map { AsrTextCleaner.displayText($0.text) }
+        return texts.joined()
     }
 }

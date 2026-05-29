@@ -129,7 +129,9 @@ struct SettingsView: View {
     }
 }
 
+#if DEBUG
 #Preview {
     SettingsView()
         .environmentObject(SettingsStore())
 }
+#endif

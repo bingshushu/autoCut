@@ -321,8 +321,10 @@ struct VideoDropZone: View {
     }
 }
 
+#if DEBUG
 #Preview {
     let store = SettingsStore()
     return MainView(settingsStore: store)
         .environmentObject(store)
 }
+#endif

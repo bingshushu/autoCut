@@ -4,7 +4,6 @@ public enum PipelineStepID: String, Codable, CaseIterable, Sendable {
     case transcribe
     case refineTimestamps
     case llmAlign
-    case refineSegments
     case buildCutPlan
     case writeDraft
 
@@ -13,14 +12,13 @@ public enum PipelineStepID: String, Codable, CaseIterable, Sendable {
         case .transcribe: return "Paraformer 口播转写"
         case .refineTimestamps: return "时间戳对齐"
         case .llmAlign: return "DeepSeek 字幕选片"
-        case .refineSegments: return "对齐字幕边界"
         case .buildCutPlan: return "生成剪辑方案"
         case .writeDraft: return "写入剪映草稿"
         }
     }
 
     public static let uploadVideoSteps: [PipelineStepID] = [
-        .transcribe, .refineTimestamps, .llmAlign, .refineSegments, .buildCutPlan, .writeDraft,
+        .transcribe, .refineTimestamps, .llmAlign, .buildCutPlan, .writeDraft,
     ]
 }
 
@@ -102,7 +100,6 @@ public struct AlignmentResult: Sendable {
     public let cutPlan: CutPlan
     public let source: AlignmentSource
     public let llmRawResponse: LLMCutPlanResponse?
-    public let llmRefinedResponse: LLMCutPlanResponse?
     public let llmContinuityResponse: LLMCutPlanResponse?
     public let clipDiagnostics: ClipDiagnosticsReport?
     public let fallbackReason: String?
@@ -111,7 +108,6 @@ public struct AlignmentResult: Sendable {
         cutPlan: CutPlan,
         source: AlignmentSource,
         llmRawResponse: LLMCutPlanResponse? = nil,
-        llmRefinedResponse: LLMCutPlanResponse? = nil,
         llmContinuityResponse: LLMCutPlanResponse? = nil,
         clipDiagnostics: ClipDiagnosticsReport? = nil,
         fallbackReason: String? = nil
@@ -119,7 +115,6 @@ public struct AlignmentResult: Sendable {
         self.cutPlan = cutPlan
         self.source = source
         self.llmRawResponse = llmRawResponse
-        self.llmRefinedResponse = llmRefinedResponse
         self.llmContinuityResponse = llmContinuityResponse
         self.clipDiagnostics = clipDiagnostics
         self.fallbackReason = fallbackReason

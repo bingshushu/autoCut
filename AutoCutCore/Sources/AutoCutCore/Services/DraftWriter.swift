@@ -297,7 +297,7 @@ public struct DraftWriter: Sendable {
 
         var textSegments: [[String: Any]] = []
         for (index, cut) in plan.segments.enumerated() {
-            let subtitle = cut.scriptText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = AsrTextCleaner.subtitleText(cut.scriptText)
             guard !subtitle.isEmpty else { continue }
 
             let textMaterialID = UUIDGenerator.newUUID()

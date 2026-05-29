@@ -56,9 +56,23 @@ public enum AsrContiguity {
 }
 
 public enum AsrTextCleaner {
+    private static let trailingSubtitlePunctuation = CharacterSet(
+        charactersIn: "，。！？、；：,.!?;:\"'\"\"''…—～~）】》」』〉〕〗〉》」』"
+    )
+
     public static func displayText(_ raw: String) -> String {
         raw.replacingOccurrences(of: #"<\|[^|]+\|"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 剪映字幕：去掉句末标点（口播 ASR 常带逗号、句号等）。
+    public static func subtitleText(_ raw: String) -> String {
+        var text = displayText(raw)
+        while let last = text.unicodeScalars.last,
+              trailingSubtitlePunctuation.contains(last) {
+            text.removeLast()
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func joinedDisplayText(from segments: [TranscriptSegment], separator: String = " ") -> String {

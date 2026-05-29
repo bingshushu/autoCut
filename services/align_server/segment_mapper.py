@@ -100,11 +100,9 @@ def map_tokens_to_segments(
             token_index += 1
 
     if len(token_char_times) < len(full_text):
-        # Partial alignment: pad with last known timestamp.
         if token_char_times:
-            last = token_char_times[-1]
-            while len(token_char_times) < len(full_text):
-                token_char_times.append(last)
+            cap_end_ms = max(segment.end_ms for segment in segments)
+            token_char_times = _pad_char_times(token_char_times, len(full_text), cap_end_ms)
         else:
             return [_segment_to_dict(segment) for segment in segments]
 
@@ -126,15 +124,85 @@ def map_tokens_to_segments(
             continue
 
         words = _group_words(clean_whisper_text(segment.text), char_times)
-        output.append(
-            {
-                "text": clean_whisper_text(segment.text),
-                "startMs": start_ms,
-                "endMs": end_ms,
-                "words": words,
-            }
-        )
+        mapped = {
+            "text": clean_whisper_text(segment.text),
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "words": words,
+        }
+        output.append(clamp_segment_dict(mapped, segment))
     return output
+
+
+def _pad_char_times(
+    char_times: list[tuple[float, float]],
+    target_len: int,
+    cap_end_ms: float,
+) -> list[tuple[float, float]]:
+    """Fill missing char slots by interpolating toward ASR segment end (not repeating last token)."""
+    if len(char_times) >= target_len:
+        return char_times[:target_len]
+    if not char_times:
+        return char_times
+
+    last_start, last_end = char_times[-1]
+    pad_end = max(last_end, min(cap_end_ms, last_end + 80 * (target_len - len(char_times))))
+    missing = target_len - len(char_times)
+    for index in range(1, missing + 1):
+        start = last_end + (pad_end - last_end) * (index - 1) / missing
+        end = last_end + (pad_end - last_end) * index / missing
+        char_times.append((start, max(end, start + 30)))
+    return char_times
+
+
+def clamp_segment_dict(
+    mapped: dict[str, Any],
+    original: InputSegment,
+    *,
+    end_slack_ms: float = 250,
+) -> dict[str, Any]:
+    """Keep aligned times near Paraformer sentence boundaries to avoid cross-sentence bleed."""
+    orig_start = float(original.start_ms)
+    orig_end = float(original.end_ms)
+    if orig_end <= orig_start:
+        return mapped
+
+    start = float(mapped["startMs"])
+    end = float(mapped["endMs"])
+    max_end = orig_end + end_slack_ms
+    min_start = max(0.0, orig_start - end_slack_ms)
+
+    start = max(min_start, min(start, orig_end))
+    end = max(start + 50, min(end, max_end))
+
+    words = _clamp_words(mapped.get("words") or [], start, end)
+    if words:
+        start = float(words[0]["startMs"])
+        end = float(words[-1]["endMs"])
+
+    return {
+        **mapped,
+        "startMs": start,
+        "endMs": end,
+        "words": words,
+    }
+
+
+def _clamp_words(
+    words: list[dict[str, Any]],
+    seg_start: float,
+    seg_end: float,
+) -> list[dict[str, Any]]:
+    clamped: list[dict[str, Any]] = []
+    for word in words:
+        start = max(seg_start, min(float(word["startMs"]), seg_end))
+        end = max(start + 30, min(float(word["endMs"]), seg_end))
+        if clamped and start < float(clamped[-1]["endMs"]):
+            start = float(clamped[-1]["endMs"])
+        end = max(end, start + 30)
+        end = min(end, seg_end)
+        clamped.append({**word, "startMs": start, "endMs": end})
+    return clamped
 
 
 def _display_chars(text: str) -> list[str]:

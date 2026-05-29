@@ -173,7 +173,7 @@ final class MainViewModel: ObservableObject {
         runningTasks[id]?.cancel()
         runningTasks[id] = Task { [weak self] in
             await self?.runGeneration(for: id)
-            await self?.finishRunning(id)
+            self?.finishRunning(id)
         }
     }
 
@@ -344,9 +344,7 @@ final class MainViewModel: ObservableObject {
             if let llmRaw = alignment.llmRawResponse {
                 _ = try store.write(llmRaw, fileName: "03_llm_raw.json")
             }
-            if let llmRefined = alignment.llmRefinedResponse {
-                _ = try store.write(llmRefined, fileName: "04_llm_refined.json")
-            }
+            _ = try store.write(alignment.cutPlan, fileName: "04_cut_plan.json")
 
             let llmSummary: String
             let llmDetail: String
@@ -381,31 +379,14 @@ final class MainViewModel: ObservableObject {
 
             updateStep(
                 projectID,
-                .refineSegments,
-                status: alignment.llmRefinedResponse == nil ? .skipped : .completed,
-                summary: alignment.llmRefinedResponse == nil
-                    ? "跳过大模型精修"
-                    : "精修后 \(alignment.llmRefinedResponse?.segments.count ?? 0) 段",
-                detail: alignment.llmRefinedResponse == nil
-                    ? "ASR 回退模式无需精修"
-                    : llmSegmentPreview(alignment.llmRefinedResponse),
-                artifactFileName: alignment.llmRefinedResponse == nil ? nil : "04_llm_refined.json"
-            )
-
-            updateProject(projectID) { $0.stage = .planning }
-            updateStep(projectID, .buildCutPlan, status: .running, summary: "构建剪辑方案…")
-            _ = try store.write(alignment.cutPlan, fileName: "05_cut_plan.json")
-            updateStep(
-                projectID,
                 .buildCutPlan,
                 status: .completed,
                 summary: "\(alignment.cutPlan.segments.count) 段，成片约 \(String(format: "%.1f", alignment.cutPlan.totalDurationMs / 1000)) 秒",
                 detail: cutPlanPreview(alignment.cutPlan),
-                artifactFileName: "05_cut_plan.json"
+                artifactFileName: "04_cut_plan.json"
             )
-            if alignment.clipDiagnostics != nil {
-                appendSubstep(projectID, .buildCutPlan, "clip 诊断已写入 06_clip_diagnostics.json")
-            }
+
+            updateProject(projectID) { $0.stage = .planning }
 
             let steps = project(id: projectID)?.pipelineSteps ?? []
             _ = try store.writeManifest(
@@ -451,7 +432,7 @@ final class MainViewModel: ObservableObject {
     }
 
     private func runWriteDraft(for projectID: UUID) async {
-        guard var snapshot = project(id: projectID), var plan = snapshot.cutPlan else { return }
+        guard let snapshot = project(id: projectID), var plan = snapshot.cutPlan else { return }
 
         updateProject(projectID) {
             $0.errorMessage = nil
@@ -619,7 +600,7 @@ final class MainViewModel: ObservableObject {
                 project.stage = .transcribing
             case .refineTimestamps:
                 project.stage = .transcribing
-            case .llmAlign, .refineSegments:
+            case .llmAlign:
                 project.stage = .aligning
             case .buildCutPlan:
                 project.stage = .planning

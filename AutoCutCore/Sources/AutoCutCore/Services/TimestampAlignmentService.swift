@@ -48,6 +48,7 @@ public struct TimestampAlignmentService: Sendable {
     }
 
     private func apply(response: ForcedAlignResponse, to transcript: VideoTranscript) -> VideoTranscript {
+        // 句级起止时间以 Paraformer 为准；fa-zh 只用于更新词级 words，避免对齐服务把整句压成一点。
         let segments = zip(transcript.segments, response.segments).map { original, aligned in
             let cleanedText = AsrTextSanitizer.stripSpecialTokens(aligned.text)
             return TranscriptSegment(
@@ -55,8 +56,8 @@ public struct TimestampAlignmentService: Sendable {
                 text: cleanedText.isEmpty
                     ? AsrTextSanitizer.stripSpecialTokens(original.text)
                     : cleanedText,
-                startMs: aligned.startMs,
-                endMs: aligned.endMs,
+                startMs: original.startMs,
+                endMs: original.endMs,
                 videoFile: original.videoFile,
                 words: aligned.words ?? original.words
             )
