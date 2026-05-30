@@ -16,9 +16,7 @@ final class SettingsStore: ObservableObject {
                 apiKey = trimmed
                 return
             }
-            if !trimmed.isEmpty {
-                try? KeychainService.saveAPIKey(trimmed)
-            }
+            SecretsStore.saveAPIKey(trimmed)
         }
     }
 
@@ -29,9 +27,7 @@ final class SettingsStore: ObservableObject {
                 xfyunSecretKey = trimmed
                 return
             }
-            if !trimmed.isEmpty {
-                try? KeychainService.saveXfyunSecretKey(trimmed)
-            }
+            SecretsStore.saveXfyunSecretKey(trimmed)
         }
     }
 
@@ -42,9 +38,7 @@ final class SettingsStore: ObservableObject {
                 xfyunAccessKeySecret = trimmed
                 return
             }
-            if !trimmed.isEmpty {
-                try? KeychainService.saveXfyunAccessKeySecret(trimmed)
-            }
+            SecretsStore.saveXfyunAccessKeySecret(trimmed)
         }
     }
 
@@ -53,16 +47,16 @@ final class SettingsStore: ObservableObject {
 
     init() {
         if let data = defaults.data(forKey: settingsKey),
-           let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
+           let migrated = Self.migrateSettingsData(data),
+           let decoded = try? JSONDecoder().decode(AppSettings.self, from: migrated) {
             settings = decoded
         } else {
             settings = AppSettings()
         }
         settings.migrateDeepSeekSettingsIfNeeded()
-        settings.migrateServiceSettingsIfNeeded()
-        apiKey = KeychainService.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
-        xfyunSecretKey = KeychainService.loadXfyunSecretKey().trimmingCharacters(in: .whitespacesAndNewlines)
-        xfyunAccessKeySecret = KeychainService.loadXfyunAccessKeySecret()
+        apiKey = SecretsStore.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        xfyunSecretKey = SecretsStore.loadXfyunSecretKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        xfyunAccessKeySecret = SecretsStore.loadXfyunAccessKeySecret()
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -85,5 +79,20 @@ final class SettingsStore: ObservableObject {
             return devPath
         }
         return nil
+    }
+
+    private static func migrateSettingsData(_ data: Data) -> Data? {
+        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return data
+        }
+
+        if json["asrEngine"] as? String == "paraformer" {
+            json["asrEngine"] = AsrEngine.ifasrLLM.rawValue
+        }
+        json.removeValue(forKey: "paraformerServiceURL")
+        json.removeValue(forKey: "forcedAlignMode")
+        json.removeValue(forKey: "forcedAlignServiceURL")
+
+        return try? JSONSerialization.data(withJSONObject: json)
     }
 }

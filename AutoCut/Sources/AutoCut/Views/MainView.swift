@@ -157,7 +157,7 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("视频素材")
                 .font(.headline)
-            Text("拖入口播视频，FunASR Paraformer 转写后由大模型去掉重拍、重复与无效旁白。")
+            Text("拖入口播视频，讯飞转写后由大模型去掉重拍、重复与无效旁白。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

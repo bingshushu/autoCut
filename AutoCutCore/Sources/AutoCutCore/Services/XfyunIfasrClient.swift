@@ -46,8 +46,6 @@ public struct XfyunIfasrClient: Sendable {
     public static func credentialError(for engine: AsrEngine, credentials: XfyunCredentials) -> String? {
         let appId = credentials.appId.trimmingCharacters(in: .whitespacesAndNewlines)
         switch engine {
-        case .paraformer:
-            return nil
         case .ifasrStandard:
             if appId.isEmpty { return "请先在设置中填写讯飞 AppId" }
             if credentials.secretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -87,8 +85,6 @@ public struct XfyunIfasrClient: Sendable {
         let fileName = audioURL.lastPathComponent
 
         switch engine {
-        case .paraformer:
-            throw AutoCutError.transcriptionFailed("Paraformer 应通过本地 sidecar 调用")
         case .ifasrStandard:
             return try await transcribeStandard(
                 audioData: audioData,
@@ -349,8 +345,7 @@ public struct XfyunIfasrClient: Sendable {
         return AsrTranscribeResponse(
             segments: segments,
             fullText: fullText,
-            engine: engine.engineIdentifier,
-            paraformerRaw: nil
+            engine: engine.engineIdentifier
         )
     }
 

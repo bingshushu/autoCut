@@ -4,20 +4,14 @@ public struct AppSettings: Codable, Sendable {
     public var jianyingDraftPath: String
     public var deepSeekBaseURL: String
     public var deepSeekModel: String
-    /// FunASR Paraformer sidecar 地址（默认本机 9849）
-    public var paraformerServiceURL: String = AppSettings.defaultParaformerServiceURL
-    /// ASR 引擎：本地 Paraformer 或讯飞云端
-    public var asrEngine: AsrEngine = .paraformer
+    /// ASR 引擎：讯飞云端
+    public var asrEngine: AsrEngine = .ifasrLLM
     /// 讯飞开放平台 AppId
     public var xfyunAppId: String = ""
     /// 讯飞大模型版 Access Key Id
     public var xfyunAccessKeyId: String = ""
     /// 讯飞大模型版 language 参数（autodialect / autominor）
     public var xfyunLlmLanguage: String = "autodialect"
-    /// 时间戳 forced alignment：off / auto / remote
-    public var forcedAlignMode: ForcedAlignMode = .auto
-    /// 对齐 sidecar 地址（默认本机 9848）
-    public var forcedAlignServiceURL: String = AppSettings.defaultForcedAlignServiceURL
     public var gapBetweenSentencesMs: Double
 
     public static let defaultJianyingPath = NSHomeDirectory()
@@ -28,11 +22,6 @@ public struct AppSettings: Codable, Sendable {
 
     /// 推荐默认：deepseek-v4-flash（非思考模式，适合 JSON 编排输出）
     public static let defaultDeepSeekModel = "deepseek-v4-flash"
-
-    public static let defaultParaformerServiceURL = "http://127.0.0.1:9849"
-    public static let defaultParaformerServicePort = 9849
-    public static let defaultForcedAlignServiceURL = "http://127.0.0.1:9848"
-    public static let defaultForcedAlignServicePort = 9848
 
     public static let xfyunLlmLanguages: [String] = [
         "autodialect",
@@ -72,25 +61,19 @@ public struct AppSettings: Codable, Sendable {
         jianyingDraftPath: String = AppSettings.defaultJianyingPath,
         deepSeekBaseURL: String = AppSettings.defaultDeepSeekBaseURL,
         deepSeekModel: String = AppSettings.defaultDeepSeekModel,
-        paraformerServiceURL: String = AppSettings.defaultParaformerServiceURL,
-        asrEngine: AsrEngine = .paraformer,
+        asrEngine: AsrEngine = .ifasrLLM,
         xfyunAppId: String = "",
         xfyunAccessKeyId: String = "",
         xfyunLlmLanguage: String = "autodialect",
-        forcedAlignMode: ForcedAlignMode = .auto,
-        forcedAlignServiceURL: String = AppSettings.defaultForcedAlignServiceURL,
         gapBetweenSentencesMs: Double = 0
     ) {
         self.jianyingDraftPath = jianyingDraftPath
         self.deepSeekBaseURL = deepSeekBaseURL
         self.deepSeekModel = deepSeekModel
-        self.paraformerServiceURL = paraformerServiceURL
         self.asrEngine = asrEngine
         self.xfyunAppId = xfyunAppId
         self.xfyunAccessKeyId = xfyunAccessKeyId
         self.xfyunLlmLanguage = xfyunLlmLanguage
-        self.forcedAlignMode = forcedAlignMode
-        self.forcedAlignServiceURL = forcedAlignServiceURL
         self.gapBetweenSentencesMs = gapBetweenSentencesMs
     }
 
@@ -115,22 +98,6 @@ public struct AppSettings: Codable, Sendable {
         return URL(string: trimmed + "/chat/completions")
     }
 
-    public func normalizedParaformerServiceURL() -> URL? {
-        let trimmed = paraformerServiceURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return URL(string: Self.defaultParaformerServiceURL)
-        }
-        return URL(string: trimmed)
-    }
-
-    public func normalizedForcedAlignServiceURL() -> URL? {
-        let trimmed = forcedAlignServiceURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return URL(string: Self.defaultForcedAlignServiceURL)
-        }
-        return URL(string: trimmed)
-    }
-
     public func xfyunCredentials(secretKey: String, accessKeySecret: String) -> XfyunCredentials {
         XfyunCredentials(
             appId: xfyunAppId,
@@ -139,15 +106,6 @@ public struct AppSettings: Codable, Sendable {
             accessKeySecret: accessKeySecret,
             llmLanguage: xfyunLlmLanguage
         )
-    }
-
-    public mutating func migrateServiceSettingsIfNeeded() {
-        if paraformerServiceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            paraformerServiceURL = Self.defaultParaformerServiceURL
-        }
-        if forcedAlignServiceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            forcedAlignServiceURL = Self.defaultForcedAlignServiceURL
-        }
     }
 
     public mutating func migrateDeepSeekSettingsIfNeeded() {

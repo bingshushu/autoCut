@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 77;
+	objectVersion = 70;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -15,16 +15,8 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		A1EC00010000000000000030 /* AutoCutSources */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = AutoCut/Sources/AutoCut;
-			sourceTree = SOURCE_ROOT;
-		};
-		A1EC00010000000000000031 /* AutoCutResources */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = AutoCut/Resources;
-			sourceTree = SOURCE_ROOT;
-		};
+		A1EC00010000000000000030 /* AutoCut/Sources/AutoCut */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = AutoCut/Sources/AutoCut; sourceTree = SOURCE_ROOT; };
+		A1EC00010000000000000031 /* AutoCut/Resources */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = AutoCut/Resources; sourceTree = SOURCE_ROOT; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -39,21 +31,21 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		A1EC00010000000000000008 = {
-			isa = PBXGroup;
-			children = (
-				A1EC00010000000000000030 /* AutoCutSources */,
-				A1EC00010000000000000031 /* AutoCutResources */,
-				A1EC00010000000000000007 /* Products */,
-			);
-			sourceTree = "<group>";
-		};
 		A1EC00010000000000000007 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				A1EC00010000000000000009 /* AutoCut.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A1EC00010000000000000008 = {
+			isa = PBXGroup;
+			children = (
+				A1EC00010000000000000030 /* AutoCut/Sources/AutoCut */,
+				A1EC00010000000000000031 /* AutoCut/Resources */,
+				A1EC00010000000000000007 /* Products */,
+			);
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -72,8 +64,8 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				A1EC00010000000000000030 /* AutoCutSources */,
-				A1EC00010000000000000031 /* AutoCutResources */,
+				A1EC00010000000000000030 /* AutoCut/Sources/AutoCut */,
+				A1EC00010000000000000031 /* AutoCut/Resources */,
 			);
 			name = AutoCut;
 			packageProductDependencies = (
@@ -105,9 +97,8 @@
 			mainGroup = A1EC00010000000000000008;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A1EC00010000000000000010 /* XCLocalSwiftPackageReference "autoCut" */,
+				A1EC00010000000000000010 /* XCLocalSwiftPackageReference "." */,
 			);
-			preferredProjectObjectVersion = 77;
 			productRefGroup = A1EC00010000000000000007 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -236,7 +227,7 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A1EC00010000000000000010 /* XCLocalSwiftPackageReference "autoCut" */ = {
+		A1EC00010000000000000010 /* XCLocalSwiftPackageReference "." */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = .;
 		};
@@ -245,7 +236,7 @@
 /* Begin XCSwiftPackageProductDependency section */
 		A1EC00010000000000000011 /* AutoCutCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = A1EC00010000000000000010 /* XCLocalSwiftPackageReference "autoCut" */;
+			package = A1EC00010000000000000010 /* XCLocalSwiftPackageReference "." */;
 			productName = AutoCutCore;
 		};
 /* End XCSwiftPackageProductDependency section */

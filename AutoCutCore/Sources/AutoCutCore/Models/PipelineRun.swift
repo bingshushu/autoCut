@@ -2,15 +2,13 @@ import Foundation
 
 public enum PipelineStepID: String, Codable, CaseIterable, Sendable {
     case transcribe
-    case refineTimestamps
     case llmAlign
     case buildCutPlan
     case writeDraft
 
     public var title: String {
         switch self {
-        case .transcribe: return "Paraformer 口播转写"
-        case .refineTimestamps: return "时间戳对齐"
+        case .transcribe: return "讯飞口播转写"
         case .llmAlign: return "DeepSeek 字幕选片"
         case .buildCutPlan: return "生成剪辑方案"
         case .writeDraft: return "写入剪映草稿"
@@ -18,7 +16,7 @@ public enum PipelineStepID: String, Codable, CaseIterable, Sendable {
     }
 
     public static let uploadVideoSteps: [PipelineStepID] = [
-        .transcribe, .refineTimestamps, .llmAlign, .buildCutPlan, .writeDraft,
+        .transcribe, .llmAlign, .buildCutPlan, .writeDraft,
     ]
 }
 

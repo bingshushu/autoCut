@@ -275,9 +275,6 @@ final class MainViewModel: ObservableObject {
             let modeLabel = captureMode == .singleLongTake ? "单条长视频" : "多条独立片段"
             let asrEngineSummary = Self.asrEngineSummary(transcribeResult.asrEnginesUsed)
             _ = try store.write(transcribeResult.rawTranscripts, fileName: "02_transcripts_asr_raw.json")
-            if !transcribeResult.paraformerRawDumps.isEmpty {
-                _ = try store.write(transcribeResult.paraformerRawDumps, fileName: "02a_paraformer_raw.json")
-            }
             _ = try store.write(allTranscripts, fileName: "02_transcripts.json")
             await logger.log(
                 level: .info,
@@ -300,29 +297,6 @@ final class MainViewModel: ObservableObject {
                 artifactFileName: "02_transcripts_asr_raw.json",
                 progress: 1
             )
-
-            if transcribeResult.alignmentApplied {
-                updateStep(
-                    projectID,
-                    .refineTimestamps,
-                    status: .completed,
-                    summary: "fa-zh 对齐完成，\(segmentCount) 段（合并句）",
-                    detail: transcriptPreview(allTranscripts),
-                    artifactFileName: "02_transcripts.json",
-                    progress: 1
-                )
-            } else {
-                updateStep(
-                    projectID,
-                    .refineTimestamps,
-                    status: .skipped,
-                    summary: "未启用对齐服务，使用 ASR 原始时间戳",
-                    detail: settingsStore.settings.forcedAlignMode == .off
-                        ? "可在设置中开启 fa-zh 对齐"
-                        : "请运行 ./scripts/services.sh 并启动 9848 服务",
-                    progress: 1
-                )
-            }
 
             updateProject(projectID) {
                 $0.stage = .aligning
@@ -616,8 +590,6 @@ final class MainViewModel: ObservableObject {
             project.progressMessage = event.summary
             switch event.stepID {
             case .transcribe:
-                project.stage = .transcribing
-            case .refineTimestamps:
                 project.stage = .transcribing
             case .llmAlign:
                 project.stage = .aligning

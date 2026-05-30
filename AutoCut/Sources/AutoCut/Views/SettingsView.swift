@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @State private var asrStatusMessage: String?
-    @State private var alignStatusMessage: String?
 
     var body: some View {
         Form {
@@ -39,7 +38,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("ASR 转写") {
+            Section("ASR 转写（讯飞）") {
                 Picker("引擎", selection: $settingsStore.settings.asrEngine) {
                     ForEach(AsrEngine.allCases, id: \.self) { engine in
                         Text(engine.displayName).tag(engine)
@@ -47,12 +46,6 @@ struct SettingsView: View {
                 }
 
                 switch settingsStore.settings.asrEngine {
-                case .paraformer:
-                    TextField("Paraformer 服务地址", text: $settingsStore.settings.paraformerServiceURL)
-                        .textFieldStyle(.roundedBorder)
-                    Text("本地 FunASR sidecar，默认 http://127.0.0.1:9849。首次使用：./scripts/services.sh")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 case .ifasrStandard:
                     xfyunCommonFields
                     SecureField("Secret Key", text: $settingsStore.xfyunSecretKey)
@@ -89,32 +82,6 @@ struct SettingsView: View {
                     }
                 }
             }
-
-            Section("时间戳对齐") {
-                Picker("对齐模式", selection: $settingsStore.settings.forcedAlignMode) {
-                    ForEach(ForcedAlignMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-
-                TextField("对齐服务地址", text: $settingsStore.settings.forcedAlignServiceURL)
-                    .textFieldStyle(.roundedBorder)
-
-                HStack {
-                    Button("检测对齐服务") {
-                        Task { await checkAlignService() }
-                    }
-                    if let alignStatusMessage {
-                        Text(alignStatusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Text("转写完成后，9848 对齐服务用 fa-zh 精修时间戳。首次使用请运行 ./scripts/services.sh")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
         .formStyle(.grouped)
         .padding(20)
@@ -128,53 +95,23 @@ struct SettingsView: View {
     }
 
     private func checkAsrConfiguration() async {
-        switch settingsStore.settings.asrEngine {
-        case .paraformer:
-            do {
-                let client = try AsrServiceClient(baseURLString: settingsStore.settings.paraformerServiceURL)
-                let health = try await client.health()
-                if health.ready {
-                    let engineLabel = health.engine.map { " · \($0)" } ?? ""
-                    asrStatusMessage = "已连接 · \(health.model)\(engineLabel)"
-                } else {
-                    asrStatusMessage = "已连接但未就绪 · \(health.status)"
-                }
-            } catch {
-                asrStatusMessage = "不可用：\(error.localizedDescription)"
-            }
-        case .ifasrStandard, .ifasrLLM:
-            let credentials = settingsStore.settings.xfyunCredentials(
-                secretKey: settingsStore.xfyunSecretKey,
-                accessKeySecret: settingsStore.xfyunAccessKeySecret
-            )
-            if let error = XfyunIfasrClient.credentialError(
-                for: settingsStore.settings.asrEngine,
-                credentials: credentials
-            ) {
-                asrStatusMessage = error
-            } else if let hint = XfyunAuth.llmCredentialHint(
-                appId: credentials.appId,
-                accessKeyId: credentials.accessKeyId,
-                accessKeySecret: credentials.accessKeySecret
-            ) {
-                asrStatusMessage = hint
-            } else {
-                asrStatusMessage = "凭证格式正常 · \(settingsStore.settings.asrEngine.displayName)"
-            }
-        }
-    }
-
-    private func checkAlignService() async {
-        do {
-            let client = try ForcedAlignClient(baseURLString: settingsStore.settings.forcedAlignServiceURL)
-            let health = try await client.health()
-            if health.ready {
-                alignStatusMessage = "已连接 · \(health.backends.joined(separator: ", "))"
-            } else {
-                alignStatusMessage = "未就绪 · \(health.status)"
-            }
-        } catch {
-            alignStatusMessage = "不可用：\(error.localizedDescription)"
+        let credentials = settingsStore.settings.xfyunCredentials(
+            secretKey: settingsStore.xfyunSecretKey,
+            accessKeySecret: settingsStore.xfyunAccessKeySecret
+        )
+        if let error = XfyunIfasrClient.credentialError(
+            for: settingsStore.settings.asrEngine,
+            credentials: credentials
+        ) {
+            asrStatusMessage = error
+        } else if let hint = XfyunAuth.llmCredentialHint(
+            appId: credentials.appId,
+            accessKeyId: credentials.accessKeyId,
+            accessKeySecret: credentials.accessKeySecret
+        ) {
+            asrStatusMessage = hint
+        } else {
+            asrStatusMessage = "凭证格式正常 · \(settingsStore.settings.asrEngine.displayName)"
         }
     }
 

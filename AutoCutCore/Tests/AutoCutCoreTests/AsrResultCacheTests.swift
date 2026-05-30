@@ -22,8 +22,7 @@ final class AsrResultCacheTests: XCTestCase {
                 AsrRemoteSegment(text: "你好", startMs: 0, endMs: 100, words: nil),
             ],
             fullText: "你好",
-            engine: "ifasr_llm",
-            paraformerRaw: nil
+            engine: "ifasr_llm"
         )
 
         try cache.save(videoFile: "demo.MOV", engine: .ifasrLLM, response: response)
@@ -39,12 +38,11 @@ final class AsrResultCacheTests: XCTestCase {
         let llmResponse = AsrTranscribeResponse(
             segments: [AsrRemoteSegment(text: "llm", startMs: 0, endMs: 10, words: nil)],
             fullText: "llm",
-            engine: "ifasr_llm",
-            paraformerRaw: nil
+            engine: "ifasr_llm"
         )
         try cache.save(videoFile: "demo.MOV", engine: .ifasrLLM, response: llmResponse)
 
-        XCTAssertNil(cache.load(videoFile: "demo.MOV", engine: .paraformer))
+        XCTAssertNil(cache.load(videoFile: "demo.MOV", engine: .ifasrStandard))
         XCTAssertNotNil(cache.load(videoFile: "demo.MOV", engine: .ifasrLLM))
     }
 
