@@ -53,7 +53,13 @@ public struct EditPlanner: Sendable {
                         targetEndMs: targetEnd,
                         confidence: item.confidence ?? 0.8,
                         reason: reason,
-                        asrIds: item.asrIds
+                        asrIds: item.asrIds,
+                        subtitlePhrases: subtitlePhrases(
+                            scriptText: spec.scriptText,
+                            words: spec.words,
+                            clipStartMs: spec.startMs,
+                            clipEndMs: spec.endMs
+                        )
                     )
                 )
             }
@@ -112,7 +118,13 @@ public struct EditPlanner: Sendable {
                         targetEndMs: targetEnd,
                         confidence: 0.45,
                         reason: "ASR 顺序回退",
-                        asrIds: [asrSeg.id]
+                        asrIds: [asrSeg.id],
+                        subtitlePhrases: subtitlePhrases(
+                            scriptText: AsrTextCleaner.displayText(run.text),
+                            words: run.words,
+                            clipStartMs: run.startMs,
+                            clipEndMs: run.endMs
+                        )
                     )
                 )
             }
@@ -138,6 +150,7 @@ public struct EditPlanner: Sendable {
         let startMs: Double
         let endMs: Double
         let scriptText: String
+        let words: [TranscriptWord]
     }
 
     private func expandedClipSpecs(
@@ -151,7 +164,8 @@ public struct EditPlanner: Sendable {
                 ExpandedClipSpec(
                     startMs: $0.startMs,
                     endMs: $0.endMs,
-                    scriptText: AsrTextCleaner.displayText($0.text)
+                    scriptText: AsrTextCleaner.displayText($0.text),
+                    words: $0.words
                 )
             }
         }
@@ -161,9 +175,35 @@ public struct EditPlanner: Sendable {
             ExpandedClipSpec(
                 startMs: bounds.startMs,
                 endMs: bounds.endMs,
-                scriptText: defaultScriptText
+                scriptText: defaultScriptText,
+                words: words(in: matched, clipStartMs: bounds.startMs, clipEndMs: bounds.endMs)
             ),
         ]
+    }
+
+    private func words(
+        in matched: [TranscriptSegment],
+        clipStartMs: Double,
+        clipEndMs: Double
+    ) -> [TranscriptWord] {
+        matched
+            .sorted { $0.startMs < $1.startMs }
+            .flatMap(\.words)
+            .filter { $0.endMs >= clipStartMs && $0.startMs <= clipEndMs }
+    }
+
+    private func subtitlePhrases(
+        scriptText: String,
+        words: [TranscriptWord],
+        clipStartMs: Double,
+        clipEndMs: Double
+    ) -> [SubtitlePhrase]? {
+        SubtitlePhraseSplitter.phrases(
+            scriptText: scriptText,
+            words: words,
+            clipStartMs: clipStartMs,
+            clipEndMs: clipEndMs
+        )
     }
 
     private func sourceBounds(

@@ -274,4 +274,49 @@ final class EditPlannerTests: XCTestCase {
         XCTAssertEqual(plan.segments[0].scriptText, "家里宝宝还没有戒尿不湿的，")
         XCTAssertEqual(plan.segments[1].scriptText, "你们赶紧拿全家人的手机")
     }
+
+    func testBuildCutPlanPopulatesSubtitlePhrasesForPunctuation() {
+        let words: [TranscriptWord] = [
+            TranscriptWord(text: "天热了就别再给孩子穿那种又厚又闷的纸尿裤了，", startMs: 0, endMs: 2000),
+            TranscriptWord(text: "试试baby care这个又轻薄又透气，", startMs: 2030, endMs: 4030),
+            TranscriptWord(text: "孩子穿着真的很舒服，", startMs: 4060, endMs: 6060),
+            TranscriptWord(text: "而且大品牌的活动不常有哈", startMs: 6090, endMs: 8090),
+        ]
+        let llm = LLMCutPlanResponse(
+            segments: [
+                LLMCutPlanResponse.Segment(
+                    order: 0,
+                    spokenText: words.map(\.text).joined(),
+                    videoFile: "a.MOV",
+                    sourceStartMs: 0,
+                    sourceEndMs: 8090,
+                    asrIds: [1]
+                ),
+            ]
+        )
+        let plan = EditPlanner().buildCutPlan(
+            llmResponse: llm,
+            transcripts: [
+                VideoTranscript(
+                    videoFile: "a.MOV",
+                    videoPath: "/tmp/a.MOV",
+                    segments: [
+                        TranscriptSegment(
+                            id: 1,
+                            text: words.map(\.text).joined(),
+                            startMs: 0,
+                            endMs: 8090,
+                            videoFile: "a.MOV",
+                            words: words
+                        ),
+                    ]
+                ),
+            ],
+            gapMs: 0
+        )
+
+        XCTAssertEqual(plan.segments.count, 1)
+        XCTAssertEqual(plan.segments[0].subtitlePhrases?.count, 4)
+        XCTAssertEqual(plan.segments[0].subtitlePhrases?[1].text, "试试baby care这个又轻薄又透气")
+    }
 }

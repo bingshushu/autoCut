@@ -264,6 +264,80 @@ final class DraftWriterTests: XCTestCase {
 
         try? FileManager.default.removeItem(at: tempRoot)
     }
+
+    func testWriteDraftSplitsSubtitlesByPunctuation() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("autocut_subtitle_split_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let templateSource = "/Users/sen/Movies/JianyingPro/User Data/Projects/com.lveditor.draft/5月22日 (3)/template.tmp"
+        guard FileManager.default.fileExists(atPath: templateSource) else {
+            throw XCTSkip("本地剪映模板不存在，跳过集成测试")
+        }
+        let templateURL = tempRoot.appendingPathComponent("template.tmp")
+        try FileManager.default.copyItem(atPath: templateSource, toPath: templateURL.path)
+        try JSONDictionary.write(
+            ["root_path": tempRoot.path, "draft_ids": 0, "all_draft_store": []],
+            to: tempRoot.appendingPathComponent("root_meta_info.json")
+        )
+
+        let sourceVideo = tempRoot.appendingPathComponent("source.mov")
+        try Data(repeating: 0, count: 1024).write(to: sourceVideo)
+        let videoPath = sourceVideo.path
+        let metadata = VideoAssetMetadata(
+            path: videoPath, fileName: "source.mov", durationUs: 30_000_000,
+            width: 1080, height: 1920, hasAudio: true
+        )
+
+        let subtitlePhrases = [
+            SubtitlePhrase(text: "天热了就别再给孩子穿那种又厚又闷的纸尿裤了", sourceStartMs: 0, sourceEndMs: 2000),
+            SubtitlePhrase(text: "试试baby care这个又轻薄又透气", sourceStartMs: 2000, sourceEndMs: 4000),
+            SubtitlePhrase(text: "孩子穿着真的很舒服", sourceStartMs: 4000, sourceEndMs: 6000),
+            SubtitlePhrase(text: "而且大品牌的活动不常有哈", sourceStartMs: 6000, sourceEndMs: 8000),
+        ]
+        let plan = CutPlan(
+            segments: [
+                CutSegment(
+                    scriptIndex: 0,
+                    scriptText: "天热了就别再给孩子穿那种又厚又闷的纸尿裤了，试试baby care这个又轻薄又透气，孩子穿着真的很舒服，而且大品牌的活动不常有哈",
+                    videoFile: "source.mov",
+                    videoPath: videoPath,
+                    sourceStartMs: 0,
+                    sourceEndMs: 8000,
+                    targetStartMs: 0,
+                    targetEndMs: 8000,
+                    subtitlePhrases: subtitlePhrases
+                ),
+            ]
+        )
+
+        let result = try DraftWriter(settings: AppSettings(jianyingDraftPath: tempRoot.path)).write(
+            plan: plan,
+            videoMetadata: [videoPath: metadata],
+            draftName: "subtitle_split_test",
+            templateURL: templateURL
+        )
+
+        let draftInfo = try JSONDictionary.load(from: result.draftFolder.appendingPathComponent("draft_info.json"))
+        let videoTrack = (draftInfo["tracks"] as? [[String: Any]] ?? []).first { ($0["type"] as? String) == "video" }
+        let textTrack = (draftInfo["tracks"] as? [[String: Any]] ?? []).first { ($0["type"] as? String) == "text" }
+        let videoSegments = videoTrack?["segments"] as? [[String: Any]] ?? []
+        let textSegments = textTrack?["segments"] as? [[String: Any]] ?? []
+        let textMaterials = (draftInfo["materials"] as? [String: Any])?["texts"] as? [[String: Any]] ?? []
+
+        XCTAssertEqual(videoSegments.count, 1)
+        XCTAssertEqual(textSegments.count, 4)
+        XCTAssertEqual(textMaterials.count, 4)
+
+        var totalDurationUs: Int64 = 0
+        for segment in textSegments {
+            let timerange = segment["target_timerange"] as? [String: Any] ?? [:]
+            totalDurationUs += (timerange["duration"] as? NSNumber)?.int64Value ?? 0
+        }
+        XCTAssertEqual(totalDurationUs, 8_000_000)
+
+        try? FileManager.default.removeItem(at: tempRoot)
+    }
 }
 
 private extension Array where Element == ScriptSentence {

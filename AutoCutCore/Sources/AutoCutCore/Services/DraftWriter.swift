@@ -296,29 +296,31 @@ public struct DraftWriter: Sendable {
         }
 
         var textSegments: [[String: Any]] = []
-        for (index, cut) in plan.segments.enumerated() {
-            let subtitle = AsrTextCleaner.subtitleText(cut.scriptText)
-            guard !subtitle.isEmpty else { continue }
+        var textRenderIndex = 0
+        for cut in plan.segments {
+            let entries = subtitleEntries(for: cut)
+            for entry in entries {
+                let textMaterialID = UUIDGenerator.newUUID()
+                let animationID = UUIDGenerator.newUUID()
+                animations.append([
+                    "animations": [],
+                    "id": animationID,
+                    "multi_language_current": "none",
+                    "type": "sticker_animation",
+                ])
+                texts.append(makeTextMaterial(id: textMaterialID, text: entry.text))
 
-            let textMaterialID = UUIDGenerator.newUUID()
-            let animationID = UUIDGenerator.newUUID()
-            animations.append([
-                "animations": [],
-                "id": animationID,
-                "multi_language_current": "none",
-                "type": "sticker_animation",
-            ])
-            texts.append(makeTextMaterial(id: textMaterialID, text: subtitle))
-
-            textSegments.append(
-                makeTextSegment(
-                    materialID: textMaterialID,
-                    targetStartUs: Microseconds.fromMs(cut.targetStartMs),
-                    targetDurationUs: Microseconds.fromMs(cut.targetDurationMs),
-                    animationID: animationID,
-                    renderIndex: 14000 + index
+                textSegments.append(
+                    makeTextSegment(
+                        materialID: textMaterialID,
+                        targetStartUs: Microseconds.fromMs(entry.targetStartMs),
+                        targetDurationUs: Microseconds.fromMs(entry.targetDurationMs),
+                        animationID: animationID,
+                        renderIndex: 14000 + textRenderIndex
+                    )
                 )
-            )
+                textRenderIndex += 1
+            }
         }
 
         let materials: [String: Any] = [
@@ -360,6 +362,53 @@ public struct DraftWriter: Sendable {
             metaVideoEntries: metaVideoEntries,
             localMaterialIDs: localMaterialIDs
         )
+    }
+
+    private struct SubtitleTimelineEntry {
+        let text: String
+        let targetStartMs: Double
+        let targetDurationMs: Double
+    }
+
+    private func subtitleEntries(for cut: CutSegment) -> [SubtitleTimelineEntry] {
+        if let phrases = cut.subtitlePhrases, phrases.count > 1 {
+            return phrases.compactMap { phrase in
+                let text = AsrTextCleaner.subtitleText(phrase.text)
+                guard !text.isEmpty else { return nil }
+                let timing = mapPhraseToTarget(phrase: phrase, cut: cut)
+                return SubtitleTimelineEntry(
+                    text: text,
+                    targetStartMs: timing.startMs,
+                    targetDurationMs: timing.durationMs
+                )
+            }
+        }
+
+        let subtitle = AsrTextCleaner.subtitleText(cut.scriptText)
+        guard !subtitle.isEmpty else { return [] }
+        return [
+            SubtitleTimelineEntry(
+                text: subtitle,
+                targetStartMs: cut.targetStartMs,
+                targetDurationMs: cut.targetDurationMs
+            ),
+        ]
+    }
+
+    private func mapPhraseToTarget(
+        phrase: SubtitlePhrase,
+        cut: CutSegment
+    ) -> (startMs: Double, durationMs: Double) {
+        let sourceDuration = cut.sourceDurationMs
+        guard sourceDuration > 0 else {
+            return (cut.targetStartMs, cut.targetDurationMs)
+        }
+
+        let ratioStart = max(0, min(1, (phrase.sourceStartMs - cut.sourceStartMs) / sourceDuration))
+        let ratioEnd = max(ratioStart, min(1, (phrase.sourceEndMs - cut.sourceStartMs) / sourceDuration))
+        let targetStart = cut.targetStartMs + ratioStart * cut.targetDurationMs
+        let targetEnd = cut.targetStartMs + ratioEnd * cut.targetDurationMs
+        return (targetStart, max(0, targetEnd - targetStart))
     }
 
     private func updateRootMetaEntry(

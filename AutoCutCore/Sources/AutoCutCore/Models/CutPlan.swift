@@ -14,6 +14,8 @@ public struct CutSegment: Identifiable, Codable, Hashable, Sendable {
     public var reason: String
     /// 引用的 ASR 段 id，供后续边界微调使用。
     public var asrIds: [Int]?
+    /// 按标点拆分的短字幕；仅当 phrase 数 > 1 时有值。
+    public var subtitlePhrases: [SubtitlePhrase]?
 
     public init(
         id: UUID = UUID(),
@@ -27,7 +29,8 @@ public struct CutSegment: Identifiable, Codable, Hashable, Sendable {
         targetEndMs: Double = 0,
         confidence: Double = 1.0,
         reason: String = "",
-        asrIds: [Int]? = nil
+        asrIds: [Int]? = nil,
+        subtitlePhrases: [SubtitlePhrase]? = nil
     ) {
         self.id = id
         self.scriptIndex = scriptIndex
@@ -41,6 +44,7 @@ public struct CutSegment: Identifiable, Codable, Hashable, Sendable {
         self.confidence = confidence
         self.reason = reason
         self.asrIds = asrIds
+        self.subtitlePhrases = subtitlePhrases
     }
 
     public var sourceDurationMs: Double { max(0, sourceEndMs - sourceStartMs) }
