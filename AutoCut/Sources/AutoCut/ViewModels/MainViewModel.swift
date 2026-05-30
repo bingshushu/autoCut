@@ -326,10 +326,10 @@ final class MainViewModel: ObservableObject {
 
             updateProject(projectID) {
                 $0.stage = .aligning
-                $0.progressMessage = "正在用大模型筛选 ASR 口播…"
+                $0.progressMessage = "正在用大模型修复句内口误并筛选口播…"
             }
             updateStep(projectID, .llmAlign, status: .running, summary: "连接 DeepSeek API…")
-            appendSubstep(projectID, .llmAlign, "发送 ASR 给 \(settingsStore.settings.deepSeekModel) 去重筛选")
+            appendSubstep(projectID, .llmAlign, "句内修复 + 选片 · \(settingsStore.settings.deepSeekModel)")
 
             let llmProgressHandler: PipelineProgressHandler = { [weak self] event in
                 Task { @MainActor in
@@ -348,6 +348,12 @@ final class MainViewModel: ObservableObject {
             if let llmRaw = alignment.llmRawResponse {
                 _ = try store.write(llmRaw, fileName: "03_llm_raw.json")
             }
+            if let repairResponse = alignment.llmRepairResponse {
+                _ = try store.write(repairResponse, fileName: "02b_llm_repair.json")
+            }
+            if let repairedTranscripts = alignment.repairedTranscripts {
+                _ = try store.write(repairedTranscripts, fileName: "02b_transcripts_repaired.json")
+            }
             _ = try store.write(alignment.cutPlan, fileName: "04_cut_plan.json")
 
             let llmSummary: String
@@ -355,8 +361,17 @@ final class MainViewModel: ObservableObject {
             switch alignment.source {
             case .deepSeek:
                 let segmentCount = alignment.llmRawResponse?.segments.count ?? 0
-                llmSummary = "DeepSeek 返回 \(segmentCount) 段"
+                let repairCount = alignment.llmRepairResponse?.repairs.count ?? 0
+                llmSummary = repairCount > 0
+                    ? "DeepSeek 句内修复 \(repairCount) 条 · 选片 \(segmentCount) 段"
+                    : "DeepSeek 返回 \(segmentCount) 段"
                 var lines: [String] = []
+                if repairCount > 0 {
+                    lines.append("句内修复 \(repairCount) 条（口吃/重复/半截口误）")
+                }
+                if !alignment.repairDiscardedIds.isEmpty {
+                    lines.append("修复阶段丢弃 \(alignment.repairDiscardedIds.count) 条半截句")
+                }
                 let discardedCount = alignment.llmRawResponse?.discarded?.count ?? 0
                 if discardedCount > 0 {
                     lines.append("大模型选片完成，\(discardedCount) 段重拍/重复口播写入 discarded")

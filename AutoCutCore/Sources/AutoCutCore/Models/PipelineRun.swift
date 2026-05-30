@@ -101,6 +101,9 @@ public struct AlignmentResult: Sendable {
     public let source: AlignmentSource
     public let llmRawResponse: LLMCutPlanResponse?
     public let llmContinuityResponse: LLMCutPlanResponse?
+    public let llmRepairResponse: LLMTranscriptRepairResponse?
+    public let repairedTranscripts: [VideoTranscript]?
+    public let repairDiscardedIds: Set<Int>
     public let clipDiagnostics: ClipDiagnosticsReport?
     public let fallbackReason: String?
 
@@ -109,6 +112,9 @@ public struct AlignmentResult: Sendable {
         source: AlignmentSource,
         llmRawResponse: LLMCutPlanResponse? = nil,
         llmContinuityResponse: LLMCutPlanResponse? = nil,
+        llmRepairResponse: LLMTranscriptRepairResponse? = nil,
+        repairedTranscripts: [VideoTranscript]? = nil,
+        repairDiscardedIds: Set<Int> = [],
         clipDiagnostics: ClipDiagnosticsReport? = nil,
         fallbackReason: String? = nil
     ) {
@@ -116,6 +122,9 @@ public struct AlignmentResult: Sendable {
         self.source = source
         self.llmRawResponse = llmRawResponse
         self.llmContinuityResponse = llmContinuityResponse
+        self.llmRepairResponse = llmRepairResponse
+        self.repairedTranscripts = repairedTranscripts
+        self.repairDiscardedIds = repairDiscardedIds
         self.clipDiagnostics = clipDiagnostics
         self.fallbackReason = fallbackReason
     }

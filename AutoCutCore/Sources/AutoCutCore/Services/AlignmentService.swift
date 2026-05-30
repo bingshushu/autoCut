@@ -40,7 +40,7 @@ public struct AlignmentService: Sendable {
         }
 
         let systemPrompt = """
-        你是资深短视频口播剪辑师。输入 asrSegments 是 Paraformer 转写的真实口播时间轴，每条 asrSegment 对应一句口播，是唯一事实来源。
+        你是资深短视频口播剪辑师。输入 asrSegments 是 ASR 转写并经句内修复后的口播时间轴，每条 asrSegment 对应一句口播，是唯一事实来源。
 
         任务：从 asrSegments 中挑选要保留的句子，并标记要丢弃的句子。你不负责合并、拼接或编排 clip，只做选句。
         - 保留：语义完整、口播清晰、对成片有信息量的句子
@@ -50,8 +50,8 @@ public struct AlignmentService: Sendable {
         输出格式（极重要）：
         - segments 中每一项只保留一句口播
         - 每条 segment 的 asrIds 必须且只能包含 1 个 id
-        - spokenText 必须等于该 asrId 对应 asrSegment 的 text，不得拼接多句
-        - sourceStartMs/sourceEndMs 必须精确等于该 asrId 的 startMs/endMs
+        - spokenText 必须等于该 asrId 对应 asrSegment 的 text（已是句内修复后的文案，可与原始 ASR 不同）
+        - sourceStartMs/sourceEndMs 必须精确等于该 asrId 的 startMs/endMs（已是词级裁剪后的时间轴）
         - 禁止把多个 asrId 合并进一条 segment；相邻句子也要各自独立输出
 
         全片去重（极重要，适用于开场/中段/结尾任意位置）：
@@ -420,7 +420,7 @@ public struct AlignmentService: Sendable {
                     [
                         "order": 0,
                         "asrIds": [13],
-                        "spokenText": "该 asrId 的 ASR 原文（单句）",
+                        "spokenText": "该 asrId 修复后的 text（单句）",
                         "videoFile": "example.MOV",
                         "sourceStartMs": 36300,
                         "sourceEndMs": 38380,
@@ -429,7 +429,7 @@ public struct AlignmentService: Sendable {
                     [
                         "order": 1,
                         "asrIds": [14],
-                        "spokenText": "该 asrId 的 ASR 原文（单句）",
+                        "spokenText": "该 asrId 修复后的 text（单句）",
                         "videoFile": "example.MOV",
                         "sourceStartMs": 38520,
                         "sourceEndMs": 39520,

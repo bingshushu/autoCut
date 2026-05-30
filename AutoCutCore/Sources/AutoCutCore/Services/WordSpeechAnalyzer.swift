@@ -77,6 +77,49 @@ public enum WordSpeechAnalyzer {
         return max(0, maxGap)
     }
 
+    /// 短语口吃重复时保留**后一次**发音，去掉前一次（LLM 常会反选）。
+    public static func preferLaterStutterOccurrences(
+        sourceWords: [TranscriptWord],
+        keepIndices: [Int]
+    ) -> [Int] {
+        var keep = Set(keepIndices)
+        guard sourceWords.count > 1, !keep.isEmpty else { return keepIndices }
+
+        let maxPhraseLen = min(4, sourceWords.count)
+        for phraseLen in stride(from: maxPhraseLen, through: 1, by: -1) {
+            guard sourceWords.count >= phraseLen else { continue }
+
+            var phraseStarts: [String: [Int]] = [:]
+            for start in 0...(sourceWords.count - phraseLen) {
+                let phrase = sourceWords[start..<(start + phraseLen)].map(\.text).joined()
+                guard normalizedCore(phrase).count >= 2 else { continue }
+                phraseStarts[phrase, default: []].append(start)
+            }
+
+            for starts in phraseStarts.values where starts.count >= 2 {
+                let sortedStarts = starts.sorted()
+                for index in 0..<(sortedStarts.count - 1) {
+                    let firstStart = sortedStarts[index]
+                    let secondStart = sortedStarts[index + 1]
+                    let firstEnd = firstStart + phraseLen
+                    guard secondStart >= firstEnd else { continue }
+
+                    let gap = sourceWords[secondStart].startMs - sourceWords[firstEnd - 1].endMs
+                    guard gap >= 0, gap <= 1500 else { continue }
+
+                    for wordIndex in firstStart..<firstEnd {
+                        keep.remove(wordIndex)
+                    }
+                    for wordIndex in secondStart..<(secondStart + phraseLen) {
+                        keep.insert(wordIndex)
+                    }
+                }
+            }
+        }
+
+        return keep.sorted()
+    }
+
     public static func dedupeStutter(_ words: [TranscriptWord]) -> [TranscriptWord] {
         guard !words.isEmpty else { return words }
         var result: [TranscriptWord] = [words[0]]

@@ -195,4 +195,83 @@ final class EditPlannerTests: XCTestCase {
         XCTAssertEqual(plan.segments.count, 1)
         XCTAssertEqual(plan.segments[0].sourceEndMs - plan.segments[0].sourceStartMs, 1060, accuracy: 0.001)
     }
+
+    func testBuildCutPlanSplitsRepairedSegmentWithInternalStutterRemoval() {
+        let prefixWords: [TranscriptWord] = [
+            TranscriptWord(text: "家里", startMs: 17900, endMs: 18140),
+            TranscriptWord(text: "宝宝", startMs: 18150, endMs: 18380),
+            TranscriptWord(text: "还", startMs: 18390, endMs: 18460),
+            TranscriptWord(text: "没有", startMs: 18470, endMs: 18740),
+            TranscriptWord(text: "戒", startMs: 18750, endMs: 18860),
+            TranscriptWord(text: "尿不湿", startMs: 18870, endMs: 19380),
+            TranscriptWord(text: "的", startMs: 19390, endMs: 19500),
+            TranscriptWord(text: "，", startMs: 19500, endMs: 19530),
+        ]
+        let tailWords: [TranscriptWord] = [
+            TranscriptWord(text: "你们", startMs: 20470, endMs: 20700),
+            TranscriptWord(text: "赶紧", startMs: 20710, endMs: 21020),
+            TranscriptWord(text: "拿", startMs: 21030, endMs: 21180),
+            TranscriptWord(text: "全家人", startMs: 21190, endMs: 21620),
+            TranscriptWord(text: "的", startMs: 21630, endMs: 21700),
+            TranscriptWord(text: "手机", startMs: 21710, endMs: 22020),
+        ]
+        let words = prefixWords + tailWords
+        let clipRuns = [
+            TranscriptClipRun(
+                startMs: 17900,
+                endMs: 19530,
+                text: "家里宝宝还没有戒尿不湿的，",
+                words: prefixWords
+            ),
+            TranscriptClipRun(
+                startMs: 20470,
+                endMs: 22020,
+                text: "你们赶紧拿全家人的手机",
+                words: tailWords
+            ),
+        ]
+
+        let llm = LLMCutPlanResponse(
+            segments: [
+                LLMCutPlanResponse.Segment(
+                    order: 0,
+                    spokenText: "家里宝宝还没有戒尿不湿的，你们赶紧拿全家人的手机",
+                    videoFile: "a.MOV",
+                    sourceStartMs: 17900,
+                    sourceEndMs: 22020,
+                    asrIds: [3]
+                ),
+            ]
+        )
+
+        let plan = EditPlanner().buildCutPlan(
+            llmResponse: llm,
+            transcripts: [
+                VideoTranscript(
+                    videoFile: "a.MOV",
+                    videoPath: "/tmp/a.MOV",
+                    segments: [
+                        TranscriptSegment(
+                            id: 3,
+                            text: "家里宝宝还没有戒尿不湿的，你们赶紧拿全家人的手机",
+                            startMs: 17900,
+                            endMs: 22020,
+                            videoFile: "a.MOV",
+                            words: words,
+                            clipRuns: clipRuns
+                        ),
+                    ]
+                ),
+            ],
+            gapMs: 0
+        )
+
+        XCTAssertEqual(plan.segments.count, 2)
+        XCTAssertEqual(plan.segments[0].sourceStartMs, 17900)
+        XCTAssertEqual(plan.segments[0].sourceEndMs, 19530)
+        XCTAssertEqual(plan.segments[1].sourceStartMs, 20470)
+        XCTAssertEqual(plan.segments[1].sourceEndMs, 22020)
+        XCTAssertEqual(plan.segments[0].scriptText, "家里宝宝还没有戒尿不湿的，")
+        XCTAssertEqual(plan.segments[1].scriptText, "你们赶紧拿全家人的手机")
+    }
 }

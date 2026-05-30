@@ -18,37 +18,45 @@ public struct EditPlanner: Sendable {
         var segments: [CutSegment] = []
 
         for (index, item) in sorted.enumerated() {
-            let bounds = sourceBounds(for: item, asrById: asrById)
-            guard bounds.endMs > bounds.startMs else { continue }
-
             let videoPath = pathByFile[item.videoFile] ?? transcripts.first?.videoPath ?? ""
-            let scriptText = scriptText(for: item, asrById: asrById)
+            let defaultScriptText = scriptText(for: item, asrById: asrById)
+            let matched = (item.asrIds ?? []).compactMap { asrById[$0] }
+            let clipSpecs = expandedClipSpecs(
+                for: item,
+                matched: matched,
+                asrById: asrById,
+                defaultScriptText: defaultScriptText
+            )
 
             var reasonParts: [String] = []
             if let theme = item.theme, !theme.isEmpty { reasonParts.append(theme) }
             if let reason = item.reason, !reason.isEmpty { reasonParts.append(reason) }
             let reason = reasonParts.joined(separator: " · ")
 
-            let duration = bounds.endMs - bounds.startMs
-            let targetStart = timelineMs
-            let targetEnd = timelineMs + duration
-            timelineMs = targetEnd + gapMs
+            for spec in clipSpecs {
+                guard spec.endMs > spec.startMs else { continue }
 
-            segments.append(
-                CutSegment(
-                    scriptIndex: item.scriptIndex ?? index,
-                    scriptText: scriptText,
-                    videoFile: item.videoFile,
-                    videoPath: videoPath,
-                    sourceStartMs: bounds.startMs,
-                    sourceEndMs: bounds.endMs,
-                    targetStartMs: targetStart,
-                    targetEndMs: targetEnd,
-                    confidence: item.confidence ?? 0.8,
-                    reason: reason,
-                    asrIds: item.asrIds
+                let duration = spec.endMs - spec.startMs
+                let targetStart = timelineMs
+                let targetEnd = timelineMs + duration
+                timelineMs = targetEnd + gapMs
+
+                segments.append(
+                    CutSegment(
+                        scriptIndex: item.scriptIndex ?? index,
+                        scriptText: spec.scriptText,
+                        videoFile: item.videoFile,
+                        videoPath: videoPath,
+                        sourceStartMs: spec.startMs,
+                        sourceEndMs: spec.endMs,
+                        targetStartMs: targetStart,
+                        targetEndMs: targetEnd,
+                        confidence: item.confidence ?? 0.8,
+                        reason: reason,
+                        asrIds: item.asrIds
+                    )
                 )
-            )
+            }
         }
 
         let discarded = (llmResponse.discarded ?? []).map { item in
@@ -75,28 +83,39 @@ public struct EditPlanner: Sendable {
         let allSegments = transcripts.flatMap(\.segments).sorted { $0.startMs < $1.startMs }
 
         for asrSeg in allSegments {
-            let duration = asrSeg.endMs - asrSeg.startMs
-            guard duration >= 1200 else { continue }
+            let runs = asrSeg.clipRuns ?? [
+                TranscriptClipRun(
+                    startMs: asrSeg.startMs,
+                    endMs: asrSeg.endMs,
+                    text: asrSeg.text,
+                    words: asrSeg.words
+                ),
+            ]
 
-            let targetStart = timelineMs
-            let targetEnd = timelineMs + duration
-            timelineMs = targetEnd + gapMs
+            for run in runs {
+                let duration = run.endMs - run.startMs
+                guard duration >= 1200 else { continue }
 
-            segments.append(
-                CutSegment(
-                    scriptIndex: segments.count,
-                    scriptText: AsrTextCleaner.displayText(asrSeg.text),
-                    videoFile: asrSeg.videoFile,
-                    videoPath: pathByFile[asrSeg.videoFile] ?? "",
-                    sourceStartMs: asrSeg.startMs,
-                    sourceEndMs: asrSeg.endMs,
-                    targetStartMs: targetStart,
-                    targetEndMs: targetEnd,
-                    confidence: 0.45,
-                    reason: "ASR 顺序回退",
-                    asrIds: [asrSeg.id]
+                let targetStart = timelineMs
+                let targetEnd = timelineMs + duration
+                timelineMs = targetEnd + gapMs
+
+                segments.append(
+                    CutSegment(
+                        scriptIndex: segments.count,
+                        scriptText: AsrTextCleaner.displayText(run.text),
+                        videoFile: asrSeg.videoFile,
+                        videoPath: pathByFile[asrSeg.videoFile] ?? "",
+                        sourceStartMs: run.startMs,
+                        sourceEndMs: run.endMs,
+                        targetStartMs: targetStart,
+                        targetEndMs: targetEnd,
+                        confidence: 0.45,
+                        reason: "ASR 顺序回退",
+                        asrIds: [asrSeg.id]
+                    )
                 )
-            )
+            }
         }
 
         return CutPlan(segments: segments, gapMs: gapMs)
@@ -115,17 +134,63 @@ public struct EditPlanner: Sendable {
         return updated
     }
 
+    private struct ExpandedClipSpec {
+        let startMs: Double
+        let endMs: Double
+        let scriptText: String
+    }
+
+    private func expandedClipSpecs(
+        for item: LLMCutPlanResponse.Segment,
+        matched: [TranscriptSegment],
+        asrById: [Int: TranscriptSegment],
+        defaultScriptText: String
+    ) -> [ExpandedClipSpec] {
+        if matched.count == 1, let segment = matched.first, let runs = segment.clipRuns, runs.count > 1 {
+            return runs.map {
+                ExpandedClipSpec(
+                    startMs: $0.startMs,
+                    endMs: $0.endMs,
+                    scriptText: AsrTextCleaner.displayText($0.text)
+                )
+            }
+        }
+
+        let bounds = sourceBounds(for: item, asrById: asrById)
+        return [
+            ExpandedClipSpec(
+                startMs: bounds.startMs,
+                endMs: bounds.endMs,
+                scriptText: defaultScriptText
+            ),
+        ]
+    }
+
     private func sourceBounds(
         for item: LLMCutPlanResponse.Segment,
         asrById: [Int: TranscriptSegment]
     ) -> (startMs: Double, endMs: Double) {
+        let matched = (item.asrIds ?? []).compactMap { asrById[$0] }
+        if matched.count == 1, let segment = matched.first {
+            let asrStart = segment.startMs
+            let asrEnd = segment.endMs
+            let startMs = item.sourceStartMs
+            let endMs = item.sourceEndMs
+            if endMs > startMs {
+                if startMs < asrStart || endMs > asrEnd {
+                    return (asrStart, asrEnd)
+                }
+                return (startMs, endMs)
+            }
+            return (asrStart, asrEnd)
+        }
+
         var startMs = item.sourceStartMs
         var endMs = item.sourceEndMs
         if endMs > startMs {
             return (startMs, endMs)
         }
 
-        let matched = (item.asrIds ?? []).compactMap { asrById[$0] }
         guard !matched.isEmpty else {
             return (startMs, endMs)
         }

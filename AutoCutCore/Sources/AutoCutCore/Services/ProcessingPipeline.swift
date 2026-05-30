@@ -17,6 +17,7 @@ public struct ProcessingPipeline: Sendable {
     ) async throws -> AlignmentResult {
         let aligner = AlignmentService(settings: settings, apiKey: apiKey)
         let planner = EditPlanner()
+        let repairService = TranscriptSpeechRepairService(settings: settings, apiKey: apiKey)
 
         let mode = CaptureMode.inferred(videoCount: transcripts.count)
         let asrSegmentCount = transcripts.reduce(0) { $0 + $1.segments.count }
@@ -32,9 +33,55 @@ public struct ProcessingPipeline: Sendable {
             ]
         )
 
+        var transcriptsForSelection = transcripts
+        var repairResponse: LLMTranscriptRepairResponse?
+        var repairDiscardedIds = Set<Int>()
+
+        do {
+            onProgress?(
+                PipelineProgressEvent(
+                    stepID: .llmAlign,
+                    summary: "句内修复…",
+                    category: "deepseek",
+                    logLine: "POST DeepSeek 句内修复"
+                )
+            )
+            repairResponse = try await repairService.repair(
+                transcripts: transcripts,
+                logger: logger,
+                artifactStore: artifactStore,
+                onProgress: onProgress
+            )
+            let repairResult = TranscriptSpeechRepairApplier.apply(repairResponse!, to: transcripts)
+            transcriptsForSelection = repairResult.transcripts
+            repairDiscardedIds = repairResult.discardedRepairIds
+            if let store = artifactStore {
+                _ = try? store.write(transcriptsForSelection, fileName: "02b_transcripts_repaired.json")
+            }
+            await logger?.log(
+                level: .info,
+                category: "pipeline",
+                step: .llmAlign,
+                message: "句内修复已应用",
+                metadata: [
+                    "repairCount": "\(repairResponse?.repairs.count ?? 0)",
+                    "discardedByRepair": "\(repairDiscardedIds.count)",
+                    "segmentCountAfterRepair": "\(transcriptsForSelection.reduce(0) { $0 + $1.segments.count })",
+                ]
+            )
+        } catch {
+            await logger?.log(
+                level: .warn,
+                category: "pipeline",
+                step: .llmAlign,
+                message: "句内修复失败，继续使用原始 transcript",
+                detail: error.localizedDescription
+            )
+        }
+
         do {
             let llmRaw = try await aligner.align(
-                transcripts: transcripts,
+                transcripts: transcriptsForSelection,
                 mode: mode,
                 logger: logger,
                 artifactStore: artifactStore,
@@ -53,7 +100,7 @@ public struct ProcessingPipeline: Sendable {
 
             var plan = planner.buildCutPlan(
                 llmResponse: llmRaw,
-                transcripts: transcripts,
+                transcripts: transcriptsForSelection,
                 gapMs: 0
             )
 
@@ -64,11 +111,14 @@ public struct ProcessingPipeline: Sendable {
                     step: .buildCutPlan,
                     message: "大模型方案无有效片段，回退 ASR 顺序"
                 )
-                plan = planner.fallbackPlanFromASR(transcripts: transcripts, gapMs: 0)
+                plan = planner.fallbackPlanFromASR(transcripts: transcriptsForSelection, gapMs: 0)
                 return AlignmentResult(
                     cutPlan: plan,
                     source: .asrFallback,
                     llmRawResponse: llmRaw,
+                    llmRepairResponse: repairResponse,
+                    repairedTranscripts: transcriptsForSelection,
+                    repairDiscardedIds: repairDiscardedIds,
                     fallbackReason: "大模型返回的方案无有效片段，已改用 ASR 顺序回退"
                 )
             }
@@ -87,7 +137,10 @@ public struct ProcessingPipeline: Sendable {
             return AlignmentResult(
                 cutPlan: plan,
                 source: .deepSeek,
-                llmRawResponse: llmRaw
+                llmRawResponse: llmRaw,
+                llmRepairResponse: repairResponse,
+                repairedTranscripts: transcriptsForSelection,
+                repairDiscardedIds: repairDiscardedIds
             )
         } catch {
             await logger?.logError(
@@ -96,7 +149,7 @@ public struct ProcessingPipeline: Sendable {
                 message: "大模型编排失败，回退 ASR 顺序",
                 error: error
             )
-            let fallback = planner.fallbackPlanFromASR(transcripts: transcripts, gapMs: 0)
+            let fallback = planner.fallbackPlanFromASR(transcripts: transcriptsForSelection, gapMs: 0)
             await logger?.log(
                 level: .warn,
                 category: "pipeline",
@@ -107,6 +160,9 @@ public struct ProcessingPipeline: Sendable {
             return AlignmentResult(
                 cutPlan: fallback,
                 source: .asrFallback,
+                llmRepairResponse: repairResponse,
+                repairedTranscripts: transcriptsForSelection,
+                repairDiscardedIds: repairDiscardedIds,
                 fallbackReason: LLMRequestSupport.pipelineFallbackReason(for: error)
             )
         }

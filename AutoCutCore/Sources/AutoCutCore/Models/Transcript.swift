@@ -1,5 +1,19 @@
 import Foundation
 
+public struct TranscriptClipRun: Codable, Hashable, Sendable {
+    public let startMs: Double
+    public let endMs: Double
+    public let text: String
+    public let words: [TranscriptWord]
+
+    public init(startMs: Double, endMs: Double, text: String, words: [TranscriptWord]) {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+        self.words = words
+    }
+}
+
 public struct TranscriptWord: Codable, Hashable, Sendable {
     public let text: String
     public let startMs: Double
@@ -19,6 +33,8 @@ public struct TranscriptSegment: Identifiable, Codable, Hashable, Sendable {
     public let endMs: Double
     public let videoFile: String
     public var words: [TranscriptWord]
+    /// 句内修复后若中间有删词，拆成多段连续 clip；nil 表示整段 `[startMs, endMs]` 一条 clip。
+    public var clipRuns: [TranscriptClipRun]?
 
     public init(
         id: Int,
@@ -26,7 +42,8 @@ public struct TranscriptSegment: Identifiable, Codable, Hashable, Sendable {
         startMs: Double,
         endMs: Double,
         videoFile: String,
-        words: [TranscriptWord] = []
+        words: [TranscriptWord] = [],
+        clipRuns: [TranscriptClipRun]? = nil
     ) {
         self.id = id
         self.text = text
@@ -34,6 +51,7 @@ public struct TranscriptSegment: Identifiable, Codable, Hashable, Sendable {
         self.endMs = endMs
         self.videoFile = videoFile
         self.words = words
+        self.clipRuns = clipRuns
     }
 }
 
