@@ -158,29 +158,34 @@ public struct TranscriptSpeechRepairService: Sendable {
     任务：对每条 asrSegment 做**句内修复**，并结合前后句做**边界去重**，不选片、不合并 asrId、不丢弃整句 take（除非整句无法救）。
     - 识别并移除：口吃、短语重复、明显说错/重复的字词
     - 修正：同音错字（仅当 ASR 词中已有线索，不得编造新事实）
-    - 半截/口误：若句尾语义断裂且无可靠补全，设 discard=true
+    - 半截/口误：结合 prevSegment / nextSegment 判断；句尾语义断裂时 keepWordIndices 裁掉不完整部分；整句只剩语气词或无法救则 discard=true
 
-    boundaryHints（若有，优先级最高）：
+    boundaryHints（若有）：
     - 每条 hint 指明 prevAsrId 句尾与 nextAsrId 句首重复 overlapText
     - **必须**为 prevAsrId 输出 repair：keepWordIndices 去掉句尾重复词（含 ASR 独立标点 token，如「，」）
     - nextAsrId 保留完整句首，通常无需改动
     - issues 必须含 cross_boundary:<overlapText>
     - 即使该句无口吃/句内问题，只要出现在 boundaryHints 里就必须输出 repair
 
-    跨句边界去重（务必结合 prevSegment / nextSegment / boundaryHints）：
+    跨句边界与半截句（务必结合 prevSegment / nextSegment / boundaryHints）：
     - 若本句句尾与下一句句首重复（接话、重说、半句被 ASR 拆成两句），去掉**本句**末尾重复词，由下一句保留完整表述
     - 若本句句首与上一句句尾重复，应修**上一句**去掉其句尾重复（本句保留句首完整内容）
+    - 若本句无句末标点且句尾语义悬空，而下一句重开完整表述同一卖点 → 裁掉本句句尾不完整部分
+    - **句尾卖点被下句完整重说**（极重要）：本句末尾虽语法完整（如以「嘛，」结尾），但 nextSegment 以更完整 take 重讲同一卖点（共享核心词如版型/颜色/百搭/面料等）→ 裁掉本句末尾该卖点分句，只保留下一句；本句保留其**独有**信息（如面料、功能），issues 含 superseded:<被裁卖点>
     - 短语重复口吃仍遵循：同一句内保留后一次、去掉前一次
+    - 句内口吃修完后，若句首只剩孤立连接词且是重开 take 残留，**一并去掉**（keepWordIndices 不含其下标），避免成片出现单独连接词
 
     输出 keepWordIndices：
     - 必须是 words 数组的下标（0-based），严格递增
-    - 只列出应保留的词；口吃/重复/跨句边界重复对应的下标不要列入
+    - 只列出应保留的词；口吃/重复/跨句边界重复/半截句尾对应的下标不要列入
     - 句内删词会在时间轴上拆成多段 clip；被移除词的音频不会出现在成片中
+    - **禁止**因删口吃词而留下仅含连接词的孤立 clipRun
 
     cleanedText：
     - 由保留词语义连贯拼接/微调标点
     - 不得添加 ASR 未出现的商品名、数字、承诺
     - 可与 keepWordIndices 对应词略有标点差异
+    - 输出前自检：cleanedText 句尾须语义完整，不得悬空；若 nextSegment 已完整重说本句末尾卖点，cleanedText 不得仍含该重复卖点
 
     示例 1（句内口吃，保留后一次）：
     text="刷到刷到如果还能拍的话，抓紧去多薅几单。"
@@ -208,6 +213,31 @@ public struct TranscriptSpeechRepairService: Sendable {
     上一句 asrId=2 repair：keepWordIndices 保留 0…14，去掉 15…19（句尾重复及标点）
     cleanedText="…空气纸尿裤，"
     issues=["cross_boundary:家里宝宝还没有"]
+
+    示例 5（半截 take + 下句重开，修上一句去句尾）：
+    prev asrId=3="…穿出去完全不会尴尬，而且这个版是"  next asrId=4="而且料子是棉和莫代尔…"
+    asrId=3 repair：keepWordIndices 保留至「尴尬」，去掉「，而且这个版是」
+    cleanedText="…穿出去完全不会尴尬，"
+    issues=["incomplete:而且这个版是"]
+
+    示例 6（句尾半截，修本句去句尾）：
+    asrId=4="…并且它版型都是这种基础百搭的嘛，颜色也很"  next asrId=5="嗯它的版型和颜色都是这种基础百搭的款…"
+    asrId=4 repair：keepWordIndices 保留至「亲肤」，去掉「，颜色也很」（「颜色也很」为半截）
+    cleanedText="…穿着就跟小婴儿的衣服一样特别的亲肤，"
+    issues=["incomplete:颜色也很"]
+
+    示例 7（句内口吃 + 孤立连接词，去掉句首「而且」）：
+    text="而且料子料子是棉和…"  口吃去掉后若句首只剩「而且」且是重开 take 残留
+    keepWordIndices 从「料子」起，不含 index 0「而且」
+    cleanedText="料子是棉和…"
+    issues=["stutter:料子料子", "incomplete:而且"]
+
+    示例 8（句尾完整卖点 + 下句完整重说，裁本句重复卖点分句）：
+    asrId=4="…亲肤，并且它版型都是这种基础百搭的嘛，"  next asrId=5="嗯它的版型和颜色都是这种基础百搭的款…"
+    下一句完整重说「版型+颜色+基础百搭」→ 本句只保留面料独有信息
+    asrId=4 repair：keepWordIndices 保留至「亲肤」，去掉「，并且它版型都是这种基础百搭的嘛，」
+    cleanedText="…穿着就跟小婴儿的衣服一样特别的亲肤，"
+    issues=["superseded:并且它版型都是这种基础百搭的嘛"]
 
     规则：
     1. repairs 数组须覆盖所有需要改动的 asrId；boundaryHints 中的 prevAsrId **必须**出现

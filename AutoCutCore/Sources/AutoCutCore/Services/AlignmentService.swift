@@ -40,12 +40,17 @@ public struct AlignmentService: Sendable {
         }
 
         let systemPrompt = """
-        你是资深短视频口播剪辑师。输入 asrSegments 是 ASR 转写并经句内修复后的口播时间轴，每条 asrSegment 对应一句口播，是唯一事实来源。
+        你是资深短视频口播剪辑师。输入 asrSegments 是 ASR 转写并经句内修复后的口播时间轴，每条含 prevSegment / nextSegment 供跨句对照，是唯一事实来源。
 
         任务：从 asrSegments 中挑选要保留的句子，并标记要丢弃的句子。你不负责合并、拼接或编排 clip，只做选句。
         - 保留：语义完整、口播清晰、对成片有信息量的句子
-        - 丢弃（discarded）：重拍/重复 take、口误、明显说错、无意义语气词堆砌、与主线无关的旁白、调试性重复
+        - 丢弃（discarded）：重拍/重复 take、口误、明显说错、无意义语气词堆砌、与主线无关的旁白、调试性重复、**句尾语义不完整的半截 take**
         - 长拍重拍场景：保留句数应明显少于 asrSegmentCount，优先保留信息密度高、口播完整的 take
+
+        语义完整性（极重要，由你结合前后句判断，无系统预检）：
+        - 保留的每句 spokenText 必须是**可独立听懂**的完整句或脚本分句（句尾不悬空）
+        - 无句末标点且句尾语义断裂 → 视为半截；若 nextSegment 重开并完整表达同一卖点，discarded 或依赖修复版（修复版已无 tail 则可保留）
+        - 输出前自检：segments 中不得保留句尾悬空的 spokenText，不得保留单独连接词片段
 
         输出格式（极重要）：
         - segments 中每一项只保留一句口播
@@ -58,6 +63,7 @@ public struct AlignmentService: Sendable {
         - 同一句话、同一卖点、同一短语在长拍里多次出现时，全片只保留最后一轮 take（startMs 最大的那条 asrSegment），其余 discarded
         - 若两句讲同一主题/卖点，只保留 startMs 更靠后、口播更完整的一句
         - 常见全片重复：同一句 hook、同一面料句、同一版型句、同一结尾 CTA；每一类只出现一次
+        - **句尾卖点被下句完整重说**：asrId N 句尾虽语法完整，但 N+1 以更完整 take 重讲同一卖点（共享版型/颜色/百搭等核心词）→ N 的 spokenText 在修复阶段应已裁掉重复卖点；若 text 仍含与 N+1 重复的卖点分句，**不得同时保留** N 与 N+1 的重复内容；依赖修复版只保留 N 的独有信息 + 保留 N+1
 
         连续句 ≠ 重拍（极重要）：
         - 若 seg[i+1].startMs 与 seg[i].endMs 间隔 ≤300ms，视为同一次口播的连续脚本句，必须各自独立保留
@@ -87,13 +93,19 @@ public struct AlignmentService: Sendable {
           正确：保留 [33]、[34]；id 29–30 discarded
           错误：保留 [29,30] 而丢弃 33–34
         - 半截 take：前一条语义不完整、后一条从头重说同一意思 → 只保留后一条
+        - 示例 G：asr 3「…完全不会尴尬，而且这个版是」(半截) → asr 4「而且料子…，颜色也很」(句尾半截) → asr 5「嗯它的版型和颜色都是…」(完整)
+          正确：保留 [3 修复后无 tail]、[4 修复后仅面料]、[5]；asr 4 不得含「版型/百搭」与 asr 5 重复
+          错误：spokenText 保留「…而且这个版是」「…颜色也很」或单独「而且」
+        - 示例 H：asr 4 修复后「…亲肤，并且它版型都是这种基础百搭的嘛，」→ asr 5「嗯它的版型和颜色都是这种基础百搭的款…」
+          正确：asr 4 spokenText 仅「…亲肤，」（面料独有）；保留 [4]、[5]；成片不说两遍版型/百搭
+          错误：同时保留 asr 4「…并且它版型都是这种基础百搭的嘛，」与 asr 5「…版型和颜色都是这种基础百搭的款…」
 
         规则：
         1. segments 按 order 从 0 递增，时间轴上保持 ASR 原始顺序（可跳过 discarded 句子）
         2. 每段 asrIds 长度必须为 1
         3. 不得编造 asrSegments 之外的文案
         4. 不得引入任何参考脚本或外部文案
-        5. 输出前自检：每条 segment 是否只有一个 asrId；全片是否有重复卖点未去重
+        5. 输出前自检：每条 segment 是否只有一个 asrId；全片是否有重复卖点未去重；**是否仍有半截 spokenText**；**相邻句是否重复讲同一卖点（如版型/百搭）**
 
         输出 JSON：segments + discarded（含 reason）
         """
@@ -378,16 +390,36 @@ public struct AlignmentService: Sendable {
         transcripts: [VideoTranscript],
         mode: CaptureMode
     ) -> String {
-        let asrSegments = transcripts.flatMap { transcript in
-            transcript.segments.map { seg in
-                [
-                    "id": seg.id,
-                    "videoFile": seg.videoFile,
-                    "startMs": seg.startMs,
-                    "endMs": seg.endMs,
-                    "text": seg.text,
-                ] as [String: Any]
+        let orderedSegments = transcripts.flatMap { transcript in
+            transcript.segments.sorted { $0.startMs < $1.startMs }
+        }
+
+        let asrSegments: [[String: Any]] = orderedSegments.enumerated().map { offset, seg in
+            var payload: [String: Any] = [
+                "id": seg.id,
+                "videoFile": seg.videoFile,
+                "startMs": seg.startMs,
+                "endMs": seg.endMs,
+                "text": seg.text,
+            ]
+
+            if offset > 0 {
+                let prev = orderedSegments[offset - 1]
+                payload["prevSegment"] = [
+                    "id": prev.id,
+                    "text": prev.text,
+                    "gapMs": seg.startMs - prev.endMs,
+                ]
             }
+            if offset + 1 < orderedSegments.count {
+                let next = orderedSegments[offset + 1]
+                payload["nextSegment"] = [
+                    "id": next.id,
+                    "text": next.text,
+                    "gapMs": next.startMs - seg.endMs,
+                ]
+            }
+            return payload
         }
 
         let asrCount = asrSegments.count
@@ -399,6 +431,7 @@ public struct AlignmentService: Sendable {
                 "asrSegmentCount": asrCount,
                 "oneAsrIdPerSegment": true,
                 "retakePolicy": "keep_last_take",
+                "rejectIncompleteTails": true,
             ],
             "retakeExample": [
                 "scenarioA": "asr 11+12 是第一轮 take，13+14 是重拍，15 是收尾",
@@ -413,7 +446,14 @@ public struct AlignmentService: Sendable {
                 "scenarioD": "asr 29-30 较早 take，33-34 同卖点重拍",
                 "wrongAsrIdsD": [29, 30],
                 "correctAsrIdsD": [[33], [34]],
-                "note": "每条 segment 仅一个 asrId；全片去重保留 startMs 最大",
+                "scenarioG": "asr 3 尾「而且这个版是」→ asr 4 尾「颜色也很」→ asr 5 完整「版型和颜色…」",
+                "wrongAsrIdsG": [3, 4],
+                "wrongSpokenG": ["…而且这个版是", "…颜色也很", "而且"],
+                "correctAsrIdsG": [[3], [4], [5]],
+                "scenarioH": "asr 4「…亲肤，并且它版型都是基础百搭的嘛，」→ asr 5「嗯它的版型和颜色都是基础百搭的款…」",
+                "wrongSpokenH": ["…并且它版型都是这种基础百搭的嘛，", "…版型和颜色都是这种基础百搭的款…"],
+                "correctSpokenH": ["…亲肤，", "…版型和颜色都是这种基础百搭的款…"],
+                "note": "每条 segment 仅一个 asrId；全片去重保留 startMs 最大；半截 tail 不得保留；句尾卖点由下句完整重说则裁掉",
             ] as [String: Any],
             "outputSchema": [
                 "segments": [
