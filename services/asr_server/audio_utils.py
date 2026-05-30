@@ -1,4 +1,4 @@
-"""Audio conversion helpers for Paraformer ASR."""
+"""Audio conversion helpers for ASR sidecar."""
 
 from __future__ import annotations
 
@@ -44,3 +44,34 @@ def ensure_16k_mono_wav(audio_path: str) -> str:
         stderr = completed.stderr.strip() or completed.stdout.strip()
         raise RuntimeError(f"ffmpeg failed: {stderr}")
     return str(target)
+
+
+def get_audio_duration_ms(audio_path: str) -> int:
+    """Return media duration in milliseconds via ffprobe."""
+    if shutil.which("ffprobe") is None:
+        raise RuntimeError("ffprobe is required for cloud ASR upload metadata")
+
+    command = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        audio_path,
+    ]
+    completed = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        stderr = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeError(f"ffprobe failed: {stderr}")
+    try:
+        seconds = float(completed.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError(f"ffprobe returned invalid duration: {completed.stdout!r}") from exc
+    return max(1, int(round(seconds * 1000)))

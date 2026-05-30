@@ -4,11 +4,13 @@ public struct AsrServiceHealth: Codable, Sendable {
     public let status: String
     public let model: String
     public let ready: Bool
+    public let engine: String?
 
-    public init(status: String, model: String, ready: Bool) {
+    public init(status: String, model: String, ready: Bool, engine: String? = nil) {
         self.status = status
         self.model = model
         self.ready = ready
+        self.engine = engine
     }
 }
 

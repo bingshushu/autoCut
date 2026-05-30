@@ -22,6 +22,32 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    @Published var xfyunSecretKey: String = "" {
+        didSet {
+            let trimmed = xfyunSecretKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != xfyunSecretKey {
+                xfyunSecretKey = trimmed
+                return
+            }
+            if !trimmed.isEmpty {
+                try? KeychainService.saveXfyunSecretKey(trimmed)
+            }
+        }
+    }
+
+    @Published var xfyunAccessKeySecret: String = "" {
+        didSet {
+            let trimmed = xfyunAccessKeySecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed != xfyunAccessKeySecret {
+                xfyunAccessKeySecret = trimmed
+                return
+            }
+            if !trimmed.isEmpty {
+                try? KeychainService.saveXfyunAccessKeySecret(trimmed)
+            }
+        }
+    }
+
     private let defaults = UserDefaults.standard
     private let settingsKey = "autocut.settings"
 
@@ -35,6 +61,9 @@ final class SettingsStore: ObservableObject {
         settings.migrateDeepSeekSettingsIfNeeded()
         settings.migrateServiceSettingsIfNeeded()
         apiKey = KeychainService.loadAPIKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        xfyunSecretKey = KeychainService.loadXfyunSecretKey().trimmingCharacters(in: .whitespacesAndNewlines)
+        xfyunAccessKeySecret = KeychainService.loadXfyunAccessKeySecret()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func save() {

@@ -165,7 +165,7 @@ start_asr() {
   export AUTOCUT_ASR_PORT="$ASR_PORT"
   export AUTOCUT_ASR_PRELOAD="${AUTOCUT_ASR_PRELOAD:-1}"
 
-  echo "[ASR] 启动 Paraformer 服务，端口 ${ASR_PORT}..."
+  echo "[ASR] 启动 ASR 服务（${AUTOCUT_ASR_ENGINE:-paraformer}），端口 ${ASR_PORT}..."
   nohup python main.py >"$LOG_DIR/asr.log" 2>&1 &
   echo $! >"$LOG_DIR/asr.pid"
   set +u

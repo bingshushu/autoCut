@@ -6,6 +6,14 @@ public struct AppSettings: Codable, Sendable {
     public var deepSeekModel: String
     /// FunASR Paraformer sidecar 地址（默认本机 9849）
     public var paraformerServiceURL: String = AppSettings.defaultParaformerServiceURL
+    /// ASR 引擎：本地 Paraformer 或讯飞云端
+    public var asrEngine: AsrEngine = .paraformer
+    /// 讯飞开放平台 AppId
+    public var xfyunAppId: String = ""
+    /// 讯飞大模型版 Access Key Id
+    public var xfyunAccessKeyId: String = ""
+    /// 讯飞大模型版 language 参数（autodialect / autominor）
+    public var xfyunLlmLanguage: String = "autodialect"
     /// 时间戳 forced alignment：off / auto / remote
     public var forcedAlignMode: ForcedAlignMode = .auto
     /// 对齐 sidecar 地址（默认本机 9848）
@@ -25,6 +33,11 @@ public struct AppSettings: Codable, Sendable {
     public static let defaultParaformerServicePort = 9849
     public static let defaultForcedAlignServiceURL = "http://127.0.0.1:9848"
     public static let defaultForcedAlignServicePort = 9848
+
+    public static let xfyunLlmLanguages: [String] = [
+        "autodialect",
+        "autominor",
+    ]
 
     public static let deepSeekModels: [String] = [
         "deepseek-v4-flash",
@@ -60,6 +73,10 @@ public struct AppSettings: Codable, Sendable {
         deepSeekBaseURL: String = AppSettings.defaultDeepSeekBaseURL,
         deepSeekModel: String = AppSettings.defaultDeepSeekModel,
         paraformerServiceURL: String = AppSettings.defaultParaformerServiceURL,
+        asrEngine: AsrEngine = .paraformer,
+        xfyunAppId: String = "",
+        xfyunAccessKeyId: String = "",
+        xfyunLlmLanguage: String = "autodialect",
         forcedAlignMode: ForcedAlignMode = .auto,
         forcedAlignServiceURL: String = AppSettings.defaultForcedAlignServiceURL,
         gapBetweenSentencesMs: Double = 0
@@ -68,6 +85,10 @@ public struct AppSettings: Codable, Sendable {
         self.deepSeekBaseURL = deepSeekBaseURL
         self.deepSeekModel = deepSeekModel
         self.paraformerServiceURL = paraformerServiceURL
+        self.asrEngine = asrEngine
+        self.xfyunAppId = xfyunAppId
+        self.xfyunAccessKeyId = xfyunAccessKeyId
+        self.xfyunLlmLanguage = xfyunLlmLanguage
         self.forcedAlignMode = forcedAlignMode
         self.forcedAlignServiceURL = forcedAlignServiceURL
         self.gapBetweenSentencesMs = gapBetweenSentencesMs
@@ -108,6 +129,16 @@ public struct AppSettings: Codable, Sendable {
             return URL(string: Self.defaultForcedAlignServiceURL)
         }
         return URL(string: trimmed)
+    }
+
+    public func xfyunCredentials(secretKey: String, accessKeySecret: String) -> XfyunCredentials {
+        XfyunCredentials(
+            appId: xfyunAppId,
+            secretKey: secretKey,
+            accessKeyId: xfyunAccessKeyId,
+            accessKeySecret: accessKeySecret,
+            llmLanguage: xfyunLlmLanguage
+        )
     }
 
     public mutating func migrateServiceSettingsIfNeeded() {

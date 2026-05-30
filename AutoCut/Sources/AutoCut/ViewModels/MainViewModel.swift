@@ -32,7 +32,11 @@ final class MainViewModel: ObservableObject {
     }
 
     private func syncTranscriptionConfiguration() async {
-        await transcriptionService.updateConfiguration(appSettings: settingsStore.settings)
+        await transcriptionService.updateConfiguration(
+            appSettings: settingsStore.settings,
+            xfyunSecretKey: settingsStore.xfyunSecretKey,
+            xfyunAccessKeySecret: settingsStore.xfyunAccessKeySecret
+        )
     }
 
     var selectedProject: DraftProject? {
@@ -302,7 +306,7 @@ final class MainViewModel: ObservableObject {
                     projectID,
                     .refineTimestamps,
                     status: .completed,
-                    summary: "fa-zh 对齐完成，\(segmentCount) 段",
+                    summary: "fa-zh 对齐完成，\(segmentCount) 段（合并句）",
                     detail: transcriptPreview(allTranscripts),
                     artifactFileName: "02_transcripts.json",
                     progress: 1

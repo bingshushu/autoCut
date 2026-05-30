@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
-    @State private var paraformerStatusMessage: String?
+    @State private var asrStatusMessage: String?
     @State private var alignStatusMessage: String?
 
     var body: some View {
@@ -40,23 +40,54 @@ struct SettingsView: View {
             }
 
             Section("ASR 转写") {
-                TextField("Paraformer 服务地址", text: $settingsStore.settings.paraformerServiceURL)
-                    .textFieldStyle(.roundedBorder)
+                Picker("引擎", selection: $settingsStore.settings.asrEngine) {
+                    ForEach(AsrEngine.allCases, id: \.self) { engine in
+                        Text(engine.displayName).tag(engine)
+                    }
+                }
+
+                switch settingsStore.settings.asrEngine {
+                case .paraformer:
+                    TextField("Paraformer 服务地址", text: $settingsStore.settings.paraformerServiceURL)
+                        .textFieldStyle(.roundedBorder)
+                    Text("本地 FunASR sidecar，默认 http://127.0.0.1:9849。首次使用：./scripts/services.sh")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .ifasrStandard:
+                    xfyunCommonFields
+                    SecureField("Secret Key", text: $settingsStore.xfyunSecretKey)
+                    Text("录音文件转写标准版：https://www.xfyun.cn/doc/asr/ifasr_new/API.html")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                case .ifasrLLM:
+                    xfyunCommonFields
+                    TextField("APIKey", text: $settingsStore.settings.xfyunAccessKeyId)
+                        .textFieldStyle(.roundedBorder)
+                    SecureField("APISecret", text: $settingsStore.xfyunAccessKeySecret)
+                    Picker("language", selection: $settingsStore.settings.xfyunLlmLanguage) {
+                        Text("autodialect（自动方言）").tag("autodialect")
+                        Text("autominor（自动小语种）").tag("autominor")
+                    }
+                    Text("与控制台「Websocket服务接口认证信息」一致：APPID、APIKey、APISecret（三项须来自同一应用）。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("文档：https://www.xfyun.cn/doc/spark/asr_llm/Ifasr_llm.html")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
 
                 HStack {
-                    Button("检测 Paraformer") {
-                        Task { await checkParaformerService() }
+                    Button("检测 ASR 配置") {
+                        Task { await checkAsrConfiguration() }
                     }
-                    if let paraformerStatusMessage {
-                        Text(paraformerStatusMessage)
+                    if let asrStatusMessage {
+                        Text(asrStatusMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-
-                Text("FunASR Paraformer-zh（9849）。首次使用：./scripts/services.sh")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section("时间戳对齐") {
@@ -80,27 +111,56 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("Paraformer 转写后，9848 对齐服务用 fa-zh 精修时间戳。首次使用请运行 ./scripts/services.sh")
+                Text("转写完成后，9848 对齐服务用 fa-zh 精修时间戳。首次使用请运行 ./scripts/services.sh")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 580)
     }
 
-    private func checkParaformerService() async {
-        do {
-            let client = try AsrServiceClient(baseURLString: settingsStore.settings.paraformerServiceURL)
-            let health = try await client.health()
-            if health.ready {
-                paraformerStatusMessage = "已连接 · \(health.model)"
-            } else {
-                paraformerStatusMessage = "已连接但未就绪 · \(health.status)"
+    @ViewBuilder
+    private var xfyunCommonFields: some View {
+        TextField("APPID", text: $settingsStore.settings.xfyunAppId)
+            .textFieldStyle(.roundedBorder)
+    }
+
+    private func checkAsrConfiguration() async {
+        switch settingsStore.settings.asrEngine {
+        case .paraformer:
+            do {
+                let client = try AsrServiceClient(baseURLString: settingsStore.settings.paraformerServiceURL)
+                let health = try await client.health()
+                if health.ready {
+                    let engineLabel = health.engine.map { " · \($0)" } ?? ""
+                    asrStatusMessage = "已连接 · \(health.model)\(engineLabel)"
+                } else {
+                    asrStatusMessage = "已连接但未就绪 · \(health.status)"
+                }
+            } catch {
+                asrStatusMessage = "不可用：\(error.localizedDescription)"
             }
-        } catch {
-            paraformerStatusMessage = "不可用：\(error.localizedDescription)"
+        case .ifasrStandard, .ifasrLLM:
+            let credentials = settingsStore.settings.xfyunCredentials(
+                secretKey: settingsStore.xfyunSecretKey,
+                accessKeySecret: settingsStore.xfyunAccessKeySecret
+            )
+            if let error = XfyunIfasrClient.credentialError(
+                for: settingsStore.settings.asrEngine,
+                credentials: credentials
+            ) {
+                asrStatusMessage = error
+            } else if let hint = XfyunAuth.llmCredentialHint(
+                appId: credentials.appId,
+                accessKeyId: credentials.accessKeyId,
+                accessKeySecret: credentials.accessKeySecret
+            ) {
+                asrStatusMessage = hint
+            } else {
+                asrStatusMessage = "凭证格式正常 · \(settingsStore.settings.asrEngine.displayName)"
+            }
         }
     }
 

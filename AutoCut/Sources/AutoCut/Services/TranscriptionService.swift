@@ -4,30 +4,58 @@ import Foundation
 
 actor TranscriptionService {
     private var appSettings: AppSettings
+    private var xfyunSecretKey: String = ""
+    private var xfyunAccessKeySecret: String = ""
+    private let asrCache: AsrResultCache
 
-    init(appSettings: AppSettings = AppSettings()) {
+    init(appSettings: AppSettings = AppSettings(), asrCache: AsrResultCache = AsrResultCache()) {
         self.appSettings = appSettings
+        self.asrCache = asrCache
     }
 
-    func updateConfiguration(appSettings: AppSettings) {
+    func updateConfiguration(
+        appSettings: AppSettings,
+        xfyunSecretKey: String = "",
+        xfyunAccessKeySecret: String = ""
+    ) {
         self.appSettings = appSettings
+        self.xfyunSecretKey = xfyunSecretKey
+        self.xfyunAccessKeySecret = xfyunAccessKeySecret
     }
 
     func prewarm(onProgress: PipelineProgressHandler? = nil) async throws {
-        let client = try makeClient(baseURLString: appSettings.paraformerServiceURL)
-        let health = try await client.health()
-        guard health.ready else {
-            throw AutoCutError.transcriptionFailed(
-                "Paraformer 服务未就绪（\(health.status)）。请先运行 ./scripts/services.sh"
+        switch appSettings.asrEngine {
+        case .paraformer:
+            let client = try makeClient(baseURLString: appSettings.paraformerServiceURL)
+            let health = try await client.health()
+            guard health.ready else {
+                throw AutoCutError.transcriptionFailed(
+                    "Paraformer 服务未就绪（\(health.status)）。请先运行 ./scripts/services.sh"
+                )
+            }
+            onProgress?(PipelineProgressEvent(
+                stepID: .transcribe,
+                summary: "Paraformer 服务已连接",
+                category: "asr",
+                logLine: "\(appSettings.paraformerServiceURL) · \(health.model)",
+                progress: 1
+            ))
+        case .ifasrStandard, .ifasrLLM:
+            let credentials = appSettings.xfyunCredentials(
+                secretKey: xfyunSecretKey,
+                accessKeySecret: xfyunAccessKeySecret
             )
+            if let error = XfyunIfasrClient.credentialError(for: appSettings.asrEngine, credentials: credentials) {
+                throw AutoCutError.transcriptionFailed(error)
+            }
+            onProgress?(PipelineProgressEvent(
+                stepID: .transcribe,
+                summary: "讯飞 ASR 已配置",
+                category: "asr",
+                logLine: appSettings.asrEngine.displayName,
+                progress: 1
+            ))
         }
-        onProgress?(PipelineProgressEvent(
-            stepID: .transcribe,
-            summary: "Paraformer 服务已连接",
-            category: "asr",
-            logLine: "\(appSettings.paraformerServiceURL) · \(health.model)",
-            progress: 1
-        ))
     }
 
     func transcribe(
@@ -66,14 +94,29 @@ actor TranscriptionService {
 
         emit(PipelineProgressEvent(
             stepID: .transcribe,
-            summary: "远程转写 \(videoIndex)/\(videoCount)：\(videoFileName)",
+            summary: "转写 \(videoIndex)/\(videoCount)：\(videoFileName)",
             category: "asr",
-            logLine: "FunASR Paraformer-zh",
+            logLine: appSettings.asrEngine.displayName,
             progress: (Double(videoIndex - 1) + 0.2) / Double(max(videoCount, 1))
         ))
 
-        let response = try await transcribeParaformer(request)
-        let engineUsed = response.engine ?? "paraformer"
+        let cacheHit = asrCache.load(videoFile: videoFileName, engine: appSettings.asrEngine) != nil
+        if cacheHit {
+            emit(PipelineProgressEvent(
+                stepID: .transcribe,
+                summary: "命中 ASR 缓存 \(videoIndex)/\(videoCount)：\(videoFileName)",
+                category: "asr",
+                logLine: "命中 ASR 缓存",
+                progress: (Double(videoIndex - 1) + 0.35) / Double(max(videoCount, 1))
+            ))
+        }
+
+        let response = try await transcribeAudio(
+            request,
+            audioURL: audioURL,
+            videoFileName: videoFileName
+        )
+        let engineUsed = response.engine ?? appSettings.asrEngine.engineIdentifier
 
         let rawTranscript = makeTranscript(
             from: response,
@@ -81,6 +124,7 @@ actor TranscriptionService {
             videoPath: videoURL.path,
             startingSegmentID: 0
         )
+        let mergedTranscript = AsrSentenceMerger.merge(rawTranscript, startingSegmentID: 0)
         let paraformerRaw = response.paraformerRaw
 
         guard !rawTranscript.segments.isEmpty else {
@@ -99,7 +143,7 @@ actor TranscriptionService {
         guard shouldAlign else {
             return TranscribeVideoResult(
                 raw: rawTranscript,
-                final: rawTranscript,
+                final: mergedTranscript,
                 alignmentApplied: false,
                 asrEngineUsed: engineUsed,
                 paraformerRaw: paraformerRaw
@@ -115,7 +159,7 @@ actor TranscriptionService {
         ))
         do {
             let aligned = try await alignmentService.align(
-                transcript: rawTranscript,
+                transcript: mergedTranscript,
                 audioPath: audioURL.path
             )
             return TranscribeVideoResult(
@@ -131,7 +175,7 @@ actor TranscriptionService {
             }
             return TranscribeVideoResult(
                 raw: rawTranscript,
-                final: rawTranscript,
+                final: mergedTranscript,
                 alignmentApplied: false,
                 asrEngineUsed: engineUsed,
                 paraformerRaw: paraformerRaw
@@ -182,6 +226,36 @@ actor TranscriptionService {
             paraformerRawDumps: paraformerRawDumps,
             alignmentApplied: alignmentApplied
         )
+    }
+
+    private func transcribeAudio(
+        _ request: AsrTranscribeRequest,
+        audioURL: URL,
+        videoFileName: String
+    ) async throws -> AsrTranscribeResponse {
+        if let cached = asrCache.load(videoFile: videoFileName, engine: appSettings.asrEngine) {
+            return cached
+        }
+
+        let response: AsrTranscribeResponse
+        switch appSettings.asrEngine {
+        case .paraformer:
+            response = try await transcribeParaformer(request)
+        case .ifasrStandard, .ifasrLLM:
+            let credentials = appSettings.xfyunCredentials(
+                secretKey: xfyunSecretKey,
+                accessKeySecret: xfyunAccessKeySecret
+            )
+            let client = XfyunIfasrClient(credentials: credentials)
+            response = try await client.transcribe(
+                audioURL: audioURL,
+                language: request.language ?? "zh",
+                engine: appSettings.asrEngine
+            )
+        }
+
+        try? asrCache.save(videoFile: videoFileName, engine: appSettings.asrEngine, response: response)
+        return response
     }
 
     private func transcribeParaformer(_ request: AsrTranscribeRequest) async throws -> AsrTranscribeResponse {
