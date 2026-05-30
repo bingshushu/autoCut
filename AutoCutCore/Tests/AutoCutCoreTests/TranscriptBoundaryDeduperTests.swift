@@ -103,7 +103,106 @@ final class TranscriptBoundaryDeduperTests: XCTestCase {
         XCTAssertEqual(result.segments[1].text, "家里宝宝还没有戒")
     }
 
-    func testApplierRunsBoundaryDedupeWithoutLLMRepair() {
+    func testRemovesJialiBaobaoWhenPreviousSegmentHasTrailingCommaWord() {
+        let prevWords: [TranscriptWord] = [
+            TranscriptWord(text: "纸尿裤", startMs: 12740, endMs: 13370),
+            TranscriptWord(text: "，", startMs: 13370, endMs: 13400),
+            TranscriptWord(text: "家里", startMs: 13380, endMs: 13730),
+            TranscriptWord(text: "宝宝", startMs: 13740, endMs: 14010),
+            TranscriptWord(text: "还", startMs: 14020, endMs: 14170),
+            TranscriptWord(text: "没有", startMs: 14180, endMs: 14650),
+            TranscriptWord(text: "，", startMs: 14650, endMs: 14680),
+        ]
+        let nextWords: [TranscriptWord] = [
+            TranscriptWord(text: "家里", startMs: 17900, endMs: 18140),
+            TranscriptWord(text: "宝宝", startMs: 18150, endMs: 18380),
+            TranscriptWord(text: "还", startMs: 18390, endMs: 18460),
+            TranscriptWord(text: "没有", startMs: 18470, endMs: 18740),
+            TranscriptWord(text: "戒", startMs: 18750, endMs: 18860),
+        ]
+
+        let transcript = VideoTranscript(
+            videoFile: "a.MOV",
+            videoPath: "/tmp/a.MOV",
+            segments: [
+                TranscriptSegment(
+                    id: 2,
+                    text: "纸尿裤，家里宝宝还没有，",
+                    startMs: 12740,
+                    endMs: 14680,
+                    videoFile: "a.MOV",
+                    words: prevWords
+                ),
+                TranscriptSegment(
+                    id: 3,
+                    text: "家里宝宝还没有戒",
+                    startMs: 17900,
+                    endMs: 18860,
+                    videoFile: "a.MOV",
+                    words: nextWords
+                ),
+            ]
+        )
+
+        XCTAssertEqual(
+            TranscriptBoundaryDeduper.longestSuffixPrefixWordOverlap(prevWords: prevWords, nextWords: nextWords),
+            5
+        )
+
+        let result = TranscriptBoundaryDeduper.dedupeAdjacentBoundaries(in: [transcript])[0]
+        XCTAssertEqual(result.segments[0].text, "纸尿裤，")
+        XCTAssertEqual(result.segments[1].text, "家里宝宝还没有戒")
+    }
+
+    func testDetectBoundaryHintForJialiBaobaoWithTrailingCommaWord() {
+        let prevWords: [TranscriptWord] = [
+            TranscriptWord(text: "纸尿裤", startMs: 12740, endMs: 13370),
+            TranscriptWord(text: "，", startMs: 13370, endMs: 13400),
+            TranscriptWord(text: "家里", startMs: 13380, endMs: 13730),
+            TranscriptWord(text: "宝宝", startMs: 13740, endMs: 14010),
+            TranscriptWord(text: "还", startMs: 14020, endMs: 14170),
+            TranscriptWord(text: "没有", startMs: 14180, endMs: 14650),
+            TranscriptWord(text: "，", startMs: 14650, endMs: 14680),
+        ]
+        let nextWords: [TranscriptWord] = [
+            TranscriptWord(text: "家里", startMs: 17900, endMs: 18140),
+            TranscriptWord(text: "宝宝", startMs: 18150, endMs: 18380),
+            TranscriptWord(text: "还", startMs: 18390, endMs: 18460),
+            TranscriptWord(text: "没有", startMs: 18470, endMs: 18740),
+            TranscriptWord(text: "戒", startMs: 18750, endMs: 18860),
+        ]
+
+        let transcript = VideoTranscript(
+            videoFile: "a.MOV",
+            videoPath: "/tmp/a.MOV",
+            segments: [
+                TranscriptSegment(
+                    id: 2,
+                    text: "纸尿裤，家里宝宝还没有，",
+                    startMs: 12740,
+                    endMs: 14680,
+                    videoFile: "a.MOV",
+                    words: prevWords
+                ),
+                TranscriptSegment(
+                    id: 3,
+                    text: "家里宝宝还没有戒",
+                    startMs: 17900,
+                    endMs: 18860,
+                    videoFile: "a.MOV",
+                    words: nextWords
+                ),
+            ]
+        )
+
+        let hints = TranscriptBoundaryDeduper.detectBoundaryHints(in: [transcript])
+        XCTAssertEqual(hints.count, 1)
+        XCTAssertEqual(hints[0].prevAsrId, 2)
+        XCTAssertEqual(hints[0].nextAsrId, 3)
+        XCTAssertEqual(hints[0].overlapText, "家里宝宝还没有")
+    }
+
+    func testApplierDoesNotAutoDedupeBoundariesWithoutLLMRepair() {
         let prevWords: [TranscriptWord] = [
             TranscriptWord(text: "哈", startMs: 100, endMs: 200),
             TranscriptWord(text: "刷", startMs: 210, endMs: 300),
@@ -126,6 +225,63 @@ final class TranscriptBoundaryDeduperTests: XCTestCase {
         )
 
         let result = TranscriptSpeechRepairApplier.apply(LLMTranscriptRepairResponse(repairs: []), to: [transcript])
-        XCTAssertEqual(result.transcripts[0].segments[0].text, "哈")
+        XCTAssertEqual(result.transcripts[0].segments[0].text, "哈刷到如果")
+    }
+
+    func testApplierRemovesCrossBoundaryWhenLLMRepairProvided() {
+        let prevWords: [TranscriptWord] = [
+            TranscriptWord(text: "纸尿裤", startMs: 12740, endMs: 13370),
+            TranscriptWord(text: "，", startMs: 13370, endMs: 13400),
+            TranscriptWord(text: "家里", startMs: 13380, endMs: 13730),
+            TranscriptWord(text: "宝宝", startMs: 13740, endMs: 14010),
+            TranscriptWord(text: "还", startMs: 14020, endMs: 14170),
+            TranscriptWord(text: "没有", startMs: 14180, endMs: 14650),
+            TranscriptWord(text: "，", startMs: 14650, endMs: 14680),
+        ]
+        let nextWords: [TranscriptWord] = [
+            TranscriptWord(text: "家里", startMs: 17900, endMs: 18140),
+            TranscriptWord(text: "宝宝", startMs: 18150, endMs: 18380),
+            TranscriptWord(text: "还", startMs: 18390, endMs: 18460),
+            TranscriptWord(text: "没有", startMs: 18470, endMs: 18740),
+            TranscriptWord(text: "戒", startMs: 18750, endMs: 18860),
+        ]
+
+        let transcript = VideoTranscript(
+            videoFile: "a.MOV",
+            videoPath: "/tmp/a.MOV",
+            segments: [
+                TranscriptSegment(
+                    id: 2,
+                    text: "纸尿裤，家里宝宝还没有，",
+                    startMs: 12740,
+                    endMs: 14680,
+                    videoFile: "a.MOV",
+                    words: prevWords
+                ),
+                TranscriptSegment(
+                    id: 3,
+                    text: "家里宝宝还没有戒",
+                    startMs: 17900,
+                    endMs: 18860,
+                    videoFile: "a.MOV",
+                    words: nextWords
+                ),
+            ]
+        )
+
+        let response = LLMTranscriptRepairResponse(
+            repairs: [
+                .init(
+                    asrId: 2,
+                    cleanedText: "纸尿裤，",
+                    keepWordIndices: [0, 1],
+                    issues: ["cross_boundary:家里宝宝还没有"]
+                ),
+            ]
+        )
+
+        let result = TranscriptSpeechRepairApplier.apply(response, to: [transcript])
+        XCTAssertEqual(result.transcripts[0].segments[0].text, "纸尿裤，")
+        XCTAssertEqual(result.transcripts[0].segments[1].text, "家里宝宝还没有戒")
     }
 }

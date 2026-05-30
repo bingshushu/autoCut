@@ -29,7 +29,7 @@ public enum TranscriptSpeechRepairApplier: Sendable {
         }
 
         return TranscriptSpeechRepairResult(
-            transcripts: TranscriptBoundaryDeduper.dedupeAdjacentBoundaries(in: repaired),
+            transcripts: repaired,
             discardedRepairIds: discardedRepairIds
         )
     }

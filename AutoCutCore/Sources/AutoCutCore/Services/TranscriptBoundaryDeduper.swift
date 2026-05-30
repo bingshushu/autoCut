@@ -1,9 +1,49 @@
 import Foundation
 
-/// 相邻 ASR 句之间的接话/重说去重：去掉前一句句尾与后一句句首重复的词。
+/// 相邻 ASR 句之间的接话/重说去重。
 public enum TranscriptBoundaryDeduper: Sendable {
     public static let minOverlapNormalizedLength = 4
     public static let maxOverlapWords = 8
+
+    /// 系统检测到的跨句边界重复，供 LLM 句内修复优先处理。
+    public struct Hint: Sendable, Codable, Equatable {
+        public let prevAsrId: Int
+        public let nextAsrId: Int
+        /// 应从前一句句尾去掉的重复文本（已归一化，无标点）。
+        public let overlapText: String
+
+        public init(prevAsrId: Int, nextAsrId: Int, overlapText: String) {
+            self.prevAsrId = prevAsrId
+            self.nextAsrId = nextAsrId
+            self.overlapText = overlapText
+        }
+    }
+
+    public static func detectBoundaryHints(in transcripts: [VideoTranscript]) -> [Hint] {
+        transcripts.flatMap(detectBoundaryHints(in:))
+    }
+
+    private static func detectBoundaryHints(in transcript: VideoTranscript) -> [Hint] {
+        let segments = transcript.segments.sorted { $0.startMs < $1.startMs }
+        guard segments.count > 1 else { return [] }
+
+        var hints: [Hint] = []
+        for index in 0..<(segments.count - 1) {
+            if let overlapText = overlapText(
+                prevWords: effectiveWords(for: segments[index]),
+                nextWords: effectiveWords(for: segments[index + 1])
+            ) {
+                hints.append(
+                    Hint(
+                        prevAsrId: segments[index].id,
+                        nextAsrId: segments[index + 1].id,
+                        overlapText: overlapText
+                    )
+                )
+            }
+        }
+        return hints
+    }
 
     public static func dedupeAdjacentBoundaries(in transcripts: [VideoTranscript]) -> [VideoTranscript] {
         transcripts.map(dedupeAdjacentBoundaries(in:))
@@ -35,22 +75,117 @@ public enum TranscriptBoundaryDeduper: Sendable {
         nextWords: [TranscriptWord],
         minNormalizedLength: Int = minOverlapNormalizedLength
     ) -> Int {
-        guard prevWords.count > 1, !nextWords.isEmpty else { return 0 }
+        guard let contentWordCount = matchingContentOverlapCount(
+            prevWords: prevWords,
+            nextWords: nextWords,
+            minNormalizedLength: minNormalizedLength
+        ) else {
+            return 0
+        }
 
-        let maxK = min(prevWords.count - 1, nextWords.count, maxOverlapWords)
-        guard maxK >= 1 else { return 0 }
+        return trimWordCountForSuffixContentOverlap(
+            prevWords: prevWords,
+            contentOverlapCount: contentWordCount
+        )
+    }
 
-        var best = 0
-        for wordCount in 1...maxK {
-            let prevSuffix = prevWords.suffix(wordCount).map(\.text).joined()
-            let nextPrefix = nextWords.prefix(wordCount).map(\.text).joined()
-            let normalized = WordSpeechAnalyzer.normalizedCore(prevSuffix)
-            if normalized == WordSpeechAnalyzer.normalizedCore(nextPrefix),
-               normalized.count >= minNormalizedLength {
-                best = wordCount
+    public static func overlapText(
+        prevWords: [TranscriptWord],
+        nextWords: [TranscriptWord],
+        minNormalizedLength: Int = minOverlapNormalizedLength
+    ) -> String? {
+        guard let contentWordCount = matchingContentOverlapCount(
+            prevWords: prevWords,
+            nextWords: nextWords,
+            minNormalizedLength: minNormalizedLength
+        ) else {
+            return nil
+        }
+
+        let nextContent = Array(contentWords(from: nextWords, skipLeading: true))
+        let text = nextContent.prefix(contentWordCount).map(\.text).joined()
+        let normalized = WordSpeechAnalyzer.normalizedCore(text)
+        return normalized.isEmpty ? nil : normalized
+    }
+
+    private static func matchingContentOverlapCount(
+        prevWords: [TranscriptWord],
+        nextWords: [TranscriptWord],
+        minNormalizedLength: Int
+    ) -> Int? {
+        guard prevWords.count > 1, !nextWords.isEmpty else { return nil }
+
+        let prevContent = Array(contentWords(from: prevWords, skipLeading: true))
+        let nextContent = Array(contentWords(from: nextWords, skipLeading: true))
+        guard !prevContent.isEmpty, !nextContent.isEmpty else { return nil }
+
+        let maxNextPrefix = min(nextContent.count, maxOverlapWords)
+
+        for nextPrefixCount in stride(from: maxNextPrefix, through: 1, by: -1) {
+            let nextNorm = WordSpeechAnalyzer.normalizedCore(
+                nextContent.prefix(nextPrefixCount).map(\.text).joined()
+            )
+            guard nextNorm.count >= minNormalizedLength else { continue }
+
+            let prevSuffixNorm = WordSpeechAnalyzer.normalizedCore(
+                prevContent.suffix(nextPrefixCount).map(\.text).joined()
+            )
+            guard prevSuffixNorm == nextNorm else { continue }
+
+            let trimCount = trimWordCountForSuffixContentOverlap(
+                prevWords: prevWords,
+                contentOverlapCount: nextPrefixCount
+            )
+            if trimCount > 0 {
+                return nextPrefixCount
             }
         }
-        return best
+        return nil
+    }
+
+    /// 从 prev 句尾数出应裁掉的词数：重叠内容词 + 其后的句尾纯标点词，不含重叠前的标点。
+    private static func trimWordCountForSuffixContentOverlap(
+        prevWords: [TranscriptWord],
+        contentOverlapCount: Int
+    ) -> Int {
+        var remaining = contentOverlapCount
+        var trimCount = 0
+        var index = prevWords.count - 1
+
+        while index >= 0, isPunctuationOnlyWord(prevWords[index].text) {
+            trimCount += 1
+            index -= 1
+        }
+
+        while index >= 0, remaining > 0 {
+            if !isPunctuationOnlyWord(prevWords[index].text) {
+                remaining -= 1
+            }
+            trimCount += 1
+            index -= 1
+        }
+
+        guard remaining == 0, prevWords.count > trimCount else { return 0 }
+        return trimCount
+    }
+
+    /// 去掉词数组首/尾的纯标点 token，用于边界比对（不改变实际 trim 的下标范围）。
+    private static func contentWords(from words: [TranscriptWord], skipLeading: Bool) -> ArraySlice<TranscriptWord> {
+        var slice = words[...]
+        if skipLeading {
+            while let first = slice.first, isPunctuationOnlyWord(first.text) {
+                slice = slice.dropFirst()
+            }
+        }
+        while let last = slice.last, isPunctuationOnlyWord(last.text) {
+            slice = slice.dropLast()
+        }
+        return slice
+    }
+
+    private static func isPunctuationOnlyWord(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && WordSpeechAnalyzer.normalizedCore(text).isEmpty
     }
 
     public static func trimTrailingWords(from segment: TranscriptSegment, count: Int) -> TranscriptSegment {

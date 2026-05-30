@@ -97,7 +97,14 @@ final class DraftWriterTests: XCTestCase {
 
         let draftInfo = try JSONDictionary.load(from: result.draftFolder.appendingPathComponent("draft_info.json"))
         let videoMaterials = (draftInfo["materials"] as? [String: Any])?["videos"] as? [[String: Any]]
-        XCTAssertEqual(videoMaterials?.first?["path"] as? String, videoPath)
+        let copiedPath = videoMaterials?.first?["path"] as? String
+        XCTAssertEqual(copiedPath, result.draftFolder.appendingPathComponent("material/import/source.mov").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copiedPath ?? ""))
+        XCTAssertEqual((draftInfo["config"] as? [String: Any])?["material_save_mode"] as? Int, 1)
+
+        let metaInfo = try JSONDictionary.load(from: result.draftFolder.appendingPathComponent("draft_meta_info.json"))
+        let metaVideos = ((metaInfo["draft_materials"] as? [[String: Any]])?.first?["value"] as? [[String: Any]]) ?? []
+        XCTAssertEqual(metaVideos.first?["file_Path"] as? String, copiedPath)
 
         let tracks = draftInfo["tracks"] as? [[String: Any]] ?? []
         XCTAssertFalse(tracks.isEmpty)

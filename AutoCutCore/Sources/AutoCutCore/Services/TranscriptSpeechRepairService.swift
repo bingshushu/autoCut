@@ -17,11 +17,15 @@ public struct TranscriptSpeechRepairService: Sendable {
         artifactStore: RunArtifactStore? = nil,
         onProgress: PipelineProgressHandler? = nil
     ) async throws -> LLMTranscriptRepairResponse {
-        let payload = buildRepairPayload(transcripts: transcripts)
+        let boundaryHints = TranscriptBoundaryDeduper.detectBoundaryHints(in: transcripts)
         let segmentCount = transcripts.reduce(0) { $0 + $1.segments.count }
+        let payload = buildRepairPayload(transcripts: transcripts, boundaryHints: boundaryHints)
 
         if let store = artifactStore {
             _ = try? store.writeText(payload, fileName: "02b_llm_repair_request.json")
+            if !boundaryHints.isEmpty {
+                _ = try? store.write(boundaryHints, fileName: "02b_boundary_hints.json")
+            }
             await logger?.log(
                 level: .debug,
                 category: "deepseek",
@@ -30,66 +34,13 @@ public struct TranscriptSpeechRepairService: Sendable {
                 metadata: [
                     "payloadBytes": "\(payload.utf8.count)",
                     "segmentCount": "\(segmentCount)",
+                    "boundaryHintCount": "\(boundaryHints.count)",
                 ]
             )
         }
 
-        let systemPrompt = """
-        你是短视频口播字幕修复专家。输入 asrSegments 是 ASR 转写的单句口播，每条含 words 词级时间轴，以及 prevSegment / nextSegment 供**跨句**对照。
-
-        任务：对每条 asrSegment 做**句内修复**，并结合前后句做**边界去重**，不选片、不合并 asrId、不丢弃整句 take（除非整句无法救）。
-        - 识别并移除：口吃、短语重复、明显说错/重复的字词
-        - 修正：同音错字（仅当 ASR 词中已有线索，不得编造新事实）
-        - 半截/口误：若句尾语义断裂且无可靠补全，设 discard=true
-
-        跨句边界去重（务必结合 prevSegment / nextSegment）：
-        - 若本句句尾与下一句句首重复（接话、重说、半句被 ASR 拆成两句），去掉**本句**末尾重复词，由下一句保留完整表述
-        - 若本句句首与上一句句尾重复，应修**上一句**去掉其句尾重复（本句保留句首完整内容）
-        - 短语重复口吃仍遵循：同一句内保留后一次、去掉前一次
-
-        输出 keepWordIndices：
-        - 必须是 words 数组的下标（0-based），严格递增
-        - 只列出应保留的词；口吃/重复/跨句边界重复对应的下标不要列入
-        - 句内删词会在时间轴上拆成多段 clip；被移除词的音频不会出现在成片中
-
-        cleanedText：
-        - 由保留词语义连贯拼接/微调标点
-        - 不得添加 ASR 未出现的商品名、数字、承诺
-        - 可与 keepWordIndices 对应词略有标点差异
-
-        示例 1（句内口吃，保留后一次）：
-        text="刷到刷到如果还能拍的话，抓紧去多薅几单。"
-        words 下标 0刷 1到 2刷 3到 4如果…
-        第一次「刷到」(0,1) 为口吃，保留第二次 (2,3)
-        keepWordIndices=[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]
-        cleanedText="刷到如果还能拍的话，抓紧去多薅几单。"
-        issues=["stutter:刷到刷到"]
-
-        示例 2（句内口吃 + 句尾半截）：
-        text="家里宝宝还没有戒尿不湿的，你们赶紧拿你们赶紧拿全家人的手机多薅几单，这是专"
-        第一次 (8,9,10) 为口吃，保留第二次 (11,12,13)；句尾「这是专」去掉
-        keepWordIndices=[0,1,2,3,4,5,6,7,11,12,13,14,15,16,17,18,19,20,21]
-        cleanedText="家里宝宝还没有戒尿不湿的，你们赶紧拿全家人的手机多薅几单，"
-        issues=["stutter:你们赶紧拿", "incomplete:这是专"]
-
-        示例 3（跨句边界，修上一句去句尾）：
-        prev="…而且大品牌的活动不常有哈，刷到如果"  next="刷到如果还能拍的话，抓紧去多薅几单"
-        上一句 repair：去掉句尾「刷到如果」对应下标；下一句可不改或仅做句内修复
-        issues=["cross_boundary:刷到如果"]
-
-        示例 4（跨句边界，修上一句去句尾）：
-        prev="…baby care夏日超薄空气纸尿裤，家里宝宝还没有"  next="家里宝宝还没有戒尿不湿的"
-        上一句 repair：去掉句尾「家里宝宝还没有」；下一句保留完整句首
-        issues=["cross_boundary:家里宝宝还没有"]
-
-        规则：
-        1. repairs 数组须覆盖所有需要改动的 asrId；无问题的句子可不输出
-        2. discard=true 时 keepWordIndices 可为空数组
-        3. 只输出 JSON：{ "repairs": [ { "asrId", "cleanedText", "keepWordIndices", "issues", "discard" } ] }
-        """
-
-        let response = try await client.request(
-            systemPrompt: systemPrompt,
+        var response = try await client.request(
+            systemPrompt: Self.mainSystemPrompt,
             userPayload: payload,
             step: .llmAlign,
             logger: logger,
@@ -105,6 +56,78 @@ public struct TranscriptSpeechRepairService: Sendable {
             _ = try? store.write(response, fileName: "02b_llm_repair.json")
         }
 
+        let remainingHints = remainingBoundaryHints(
+            afterApplying: response,
+            to: transcripts
+        )
+        if !remainingHints.isEmpty {
+            await logger?.log(
+                level: .warn,
+                category: "deepseek",
+                step: .llmAlign,
+                message: "句内修复后仍有跨句边界重复，发起补修",
+                metadata: [
+                    "missCount": "\(remainingHints.count)",
+                    "prevAsrIds": remainingHints.map { "\($0.prevAsrId)" }.joined(separator: ","),
+                ]
+            )
+
+            onProgress?(
+                PipelineProgressEvent(
+                    stepID: .llmAlign,
+                    summary: "跨句边界补修 \(remainingHints.count) 处…",
+                    category: "deepseek",
+                    logLine: "POST DeepSeek 跨句边界补修"
+                )
+            )
+
+            let retryPayload = buildBoundaryRetryPayload(
+                transcripts: transcripts,
+                misses: remainingHints,
+                priorRepairs: response
+            )
+            if let store = artifactStore {
+                _ = try? store.writeText(retryPayload, fileName: "02b_llm_repair_boundary_request.json")
+            }
+
+            let retryResponse = try await client.request(
+                systemPrompt: Self.boundaryRetrySystemPrompt,
+                userPayload: retryPayload,
+                step: .llmAlign,
+                logger: logger,
+                artifactStore: artifactStore,
+                errorArtifactFileName: "02b_llm_repair_boundary_error.json",
+                onProgress: onProgress,
+                progressSummary: "请求 DeepSeek 跨句边界补修…",
+                progressLogLine: "POST DeepSeek 跨句边界补修",
+                decode: parseRepairResponse
+            )
+
+            if let store = artifactStore {
+                _ = try? store.write(retryResponse, fileName: "02b_llm_repair_boundary.json")
+            }
+
+            response = mergeRepairs(base: response, additional: retryResponse)
+
+            if let store = artifactStore {
+                _ = try? store.write(response, fileName: "02b_llm_repair_merged.json")
+            }
+
+            let stillRemaining = remainingBoundaryHints(afterApplying: response, to: transcripts)
+            if !stillRemaining.isEmpty {
+                await logger?.log(
+                    level: .warn,
+                    category: "deepseek",
+                    step: .llmAlign,
+                    message: "跨句边界补修后仍有重复",
+                    metadata: [
+                        "missCount": "\(stillRemaining.count)",
+                        "overlapTexts": stillRemaining.map(\.overlapText).joined(separator: "|"),
+                    ]
+                )
+            }
+        }
+
         await logger?.log(
             level: .info,
             category: "deepseek",
@@ -113,6 +136,7 @@ public struct TranscriptSpeechRepairService: Sendable {
             metadata: [
                 "repairCount": "\(response.repairs.count)",
                 "discardCount": "\(response.repairs.filter { $0.discard == true }.count)",
+                "boundaryHintCount": "\(boundaryHints.count)",
             ]
         )
 
@@ -128,51 +152,120 @@ public struct TranscriptSpeechRepairService: Sendable {
         return response
     }
 
-    private func buildRepairPayload(transcripts: [VideoTranscript]) -> String {
+    private static let mainSystemPrompt = """
+    你是短视频口播字幕修复专家。输入 asrSegments 是 ASR 转写的单句口播，每条含 words 词级时间轴，以及 prevSegment / nextSegment 供**跨句**对照。boundaryHints 是系统预检出的跨句重复，**必须全部处理**。
+
+    任务：对每条 asrSegment 做**句内修复**，并结合前后句做**边界去重**，不选片、不合并 asrId、不丢弃整句 take（除非整句无法救）。
+    - 识别并移除：口吃、短语重复、明显说错/重复的字词
+    - 修正：同音错字（仅当 ASR 词中已有线索，不得编造新事实）
+    - 半截/口误：若句尾语义断裂且无可靠补全，设 discard=true
+
+    boundaryHints（若有，优先级最高）：
+    - 每条 hint 指明 prevAsrId 句尾与 nextAsrId 句首重复 overlapText
+    - **必须**为 prevAsrId 输出 repair：keepWordIndices 去掉句尾重复词（含 ASR 独立标点 token，如「，」）
+    - nextAsrId 保留完整句首，通常无需改动
+    - issues 必须含 cross_boundary:<overlapText>
+    - 即使该句无口吃/句内问题，只要出现在 boundaryHints 里就必须输出 repair
+
+    跨句边界去重（务必结合 prevSegment / nextSegment / boundaryHints）：
+    - 若本句句尾与下一句句首重复（接话、重说、半句被 ASR 拆成两句），去掉**本句**末尾重复词，由下一句保留完整表述
+    - 若本句句首与上一句句尾重复，应修**上一句**去掉其句尾重复（本句保留句首完整内容）
+    - 短语重复口吃仍遵循：同一句内保留后一次、去掉前一次
+
+    输出 keepWordIndices：
+    - 必须是 words 数组的下标（0-based），严格递增
+    - 只列出应保留的词；口吃/重复/跨句边界重复对应的下标不要列入
+    - 句内删词会在时间轴上拆成多段 clip；被移除词的音频不会出现在成片中
+
+    cleanedText：
+    - 由保留词语义连贯拼接/微调标点
+    - 不得添加 ASR 未出现的商品名、数字、承诺
+    - 可与 keepWordIndices 对应词略有标点差异
+
+    示例 1（句内口吃，保留后一次）：
+    text="刷到刷到如果还能拍的话，抓紧去多薅几单。"
+    words 下标 0刷 1到 2刷 3到 4如果…
+    第一次「刷到」(0,1) 为口吃，保留第二次 (2,3)
+    keepWordIndices=[2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]
+    cleanedText="刷到如果还能拍的话，抓紧去多薅几单。"
+    issues=["stutter:刷到刷到"]
+
+    示例 2（句内口吃 + 句尾半截）：
+    text="家里宝宝还没有戒尿不湿的，你们赶紧拿你们赶紧拿全家人的手机多薅几单，这是专"
+    第一次 (8,9,10) 为口吃，保留第二次 (11,12,13)；句尾「这是专」去掉
+    keepWordIndices=[0,1,2,3,4,5,6,7,11,12,13,14,15,16,17,18,19,20,21]
+    cleanedText="家里宝宝还没有戒尿不湿的，你们赶紧拿全家人的手机多薅几单，"
+    issues=["stutter:你们赶紧拿", "incomplete:这是专"]
+
+    示例 3（跨句边界，修上一句去句尾）：
+    prev="…而且大品牌的活动不常有哈，刷到如果"  next="刷到如果还能拍的话，抓紧去多薅几单"
+    上一句 repair：去掉句尾「刷到如果」对应下标；下一句可不改或仅做句内修复
+    issues=["cross_boundary:刷到如果"]
+
+    示例 4（跨句边界 + 句尾独立标点 token，修上一句）：
+    prev text="…空气纸尿裤，家里宝宝还没有，"  words 末尾 …13纸尿裤 14， 15家里 16宝宝 17还 18没有 19，
+    next text="家里宝宝还没有戒尿不湿的…"
+    上一句 asrId=2 repair：keepWordIndices 保留 0…14，去掉 15…19（句尾重复及标点）
+    cleanedText="…空气纸尿裤，"
+    issues=["cross_boundary:家里宝宝还没有"]
+
+    规则：
+    1. repairs 数组须覆盖所有需要改动的 asrId；boundaryHints 中的 prevAsrId **必须**出现
+    2. discard=true 时 keepWordIndices 可为空数组
+    3. 只输出 JSON：{ "repairs": [ { "asrId", "cleanedText", "keepWordIndices", "issues", "discard" } ] }
+    """
+
+    private static let boundaryRetrySystemPrompt = """
+    你是跨句边界去重专家。输入 boundaryMisses 列出系统检测仍存在的跨句重复；priorRepairs 是已生效的其它修复（勿重复输出无变化的 asrId）。
+
+    任务：**仅**处理 boundaryMisses，为每个 prevAsrId 输出 repair：
+    - keepWordIndices 必须去掉 prevSegment.words 句尾与 overlapText 对应的词（含句尾独立标点 token）
+    - 由下一句 nextAsrId 保留完整句首；不要修改 nextAsrId（除非该 asrId 也在 priorRepairs 中有句内问题且你正在合并改动）
+    - issues 必须含 cross_boundary:<overlapText>
+    - cleanedText 由保留词拼接，不得编造新内容
+
+    示例：
+    prev words …13纸尿裤 14， 15家里 16宝宝 17还 18没有 19，
+    overlapText="家里宝宝还没有"
+    keepWordIndices=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]
+    cleanedText="…空气纸尿裤，"
+    issues=["cross_boundary:家里宝宝还没有"]
+
+    只输出 JSON：{ "repairs": [ { "asrId", "cleanedText", "keepWordIndices", "issues", "discard" } ] }
+    """
+
+    private func remainingBoundaryHints(
+        afterApplying response: LLMTranscriptRepairResponse,
+        to transcripts: [VideoTranscript]
+    ) -> [TranscriptBoundaryDeduper.Hint] {
+        let applied = TranscriptSpeechRepairApplier.apply(response, to: transcripts).transcripts
+        return TranscriptBoundaryDeduper.detectBoundaryHints(in: applied)
+    }
+
+    private func mergeRepairs(
+        base: LLMTranscriptRepairResponse,
+        additional: LLMTranscriptRepairResponse
+    ) -> LLMTranscriptRepairResponse {
+        var repairsById = Dictionary(uniqueKeysWithValues: base.repairs.map { ($0.asrId, $0) })
+        for repair in additional.repairs {
+            repairsById[repair.asrId] = repair
+        }
+        let merged = repairsById.values.sorted { $0.asrId < $1.asrId }
+        return LLMTranscriptRepairResponse(repairs: merged)
+    }
+
+    private func buildRepairPayload(
+        transcripts: [VideoTranscript],
+        boundaryHints: [TranscriptBoundaryDeduper.Hint]
+    ) -> String {
         let asrSegments = transcripts.flatMap { transcript in
             let ordered = transcript.segments.sorted { $0.startMs < $1.startMs }
             return ordered.enumerated().map { offset, segment in
-                let words = (segment.words.isEmpty
-                    ? [TranscriptWord(text: segment.text, startMs: segment.startMs, endMs: segment.endMs)]
-                    : segment.words
-                ).enumerated().map { index, word in
-                    [
-                        "index": index,
-                        "text": word.text,
-                        "startMs": word.startMs,
-                        "endMs": word.endMs,
-                    ] as [String: Any]
-                }
-
-                var payload: [String: Any] = [
-                    "id": segment.id,
-                    "videoFile": segment.videoFile,
-                    "startMs": segment.startMs,
-                    "endMs": segment.endMs,
-                    "text": segment.text,
-                    "words": words,
-                ]
-
-                if offset > 0 {
-                    let prev = ordered[offset - 1]
-                    payload["prevSegment"] = [
-                        "id": prev.id,
-                        "text": prev.text,
-                    ]
-                }
-                if offset + 1 < ordered.count {
-                    let next = ordered[offset + 1]
-                    payload["nextSegment"] = [
-                        "id": next.id,
-                        "text": next.text,
-                    ]
-                }
-
-                return payload
+                segmentPayload(segment, previous: offset > 0 ? ordered[offset - 1] : nil, next: offset + 1 < ordered.count ? ordered[offset + 1] : nil)
             }
         }
 
-        let envelope: [String: Any] = [
+        var envelope: [String: Any] = [
             "asrSegments": asrSegments,
             "outputSchema": [
                 "repairs": [[
@@ -185,6 +278,105 @@ public struct TranscriptSpeechRepairService: Sendable {
             ],
         ]
 
+        if !boundaryHints.isEmpty {
+            envelope["boundaryHints"] = boundaryHints.map { hint in
+                [
+                    "prevAsrId": hint.prevAsrId,
+                    "nextAsrId": hint.nextAsrId,
+                    "overlapText": hint.overlapText,
+                    "instruction": "修 prevAsrId 去掉句尾 overlapText，由下一句保留完整句首",
+                ] as [String: Any]
+            }
+        }
+
+        return jsonString(from: envelope)
+    }
+
+    private func buildBoundaryRetryPayload(
+        transcripts: [VideoTranscript],
+        misses: [TranscriptBoundaryDeduper.Hint],
+        priorRepairs: LLMTranscriptRepairResponse
+    ) -> String {
+        let segmentsById = Dictionary(
+            uniqueKeysWithValues: transcripts.flatMap(\.segments).map { ($0.id, $0) }
+        )
+
+        let boundaryMisses: [[String: Any]] = misses.compactMap { hint in
+            guard let prev = segmentsById[hint.prevAsrId],
+                  let next = segmentsById[hint.nextAsrId] else {
+                return nil
+            }
+            return [
+                "prevAsrId": hint.prevAsrId,
+                "nextAsrId": hint.nextAsrId,
+                "overlapText": hint.overlapText,
+                "prevSegment": segmentPayload(prev, previous: nil, next: next),
+                "nextSegment": [
+                    "id": next.id,
+                    "text": next.text,
+                ],
+            ] as [String: Any]
+        }
+
+        let envelope: [String: Any] = [
+            "boundaryMisses": boundaryMisses,
+            "priorRepairs": priorRepairs.repairs.map { repair in
+                [
+                    "asrId": repair.asrId,
+                    "cleanedText": repair.cleanedText,
+                    "keepWordIndices": repair.keepWordIndices,
+                    "issues": repair.issues ?? [],
+                    "discard": repair.discard ?? false,
+                ] as [String: Any]
+            },
+        ]
+
+        return jsonString(from: envelope)
+    }
+
+    private func segmentPayload(
+        _ segment: TranscriptSegment,
+        previous: TranscriptSegment?,
+        next: TranscriptSegment?
+    ) -> [String: Any] {
+        let words = (segment.words.isEmpty
+            ? [TranscriptWord(text: segment.text, startMs: segment.startMs, endMs: segment.endMs)]
+            : segment.words
+        ).enumerated().map { index, word in
+            [
+                "index": index,
+                "text": word.text,
+                "startMs": word.startMs,
+                "endMs": word.endMs,
+            ] as [String: Any]
+        }
+
+        var payload: [String: Any] = [
+            "id": segment.id,
+            "videoFile": segment.videoFile,
+            "startMs": segment.startMs,
+            "endMs": segment.endMs,
+            "text": segment.text,
+            "words": words,
+        ]
+
+        if let previous {
+            payload["prevSegment"] = [
+                "id": previous.id,
+                "text": previous.text,
+            ]
+        }
+        if let next {
+            payload["nextSegment"] = [
+                "id": next.id,
+                "text": next.text,
+            ]
+        }
+
+        return payload
+    }
+
+    private func jsonString(from envelope: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.prettyPrinted]),
               let json = String(data: data, encoding: .utf8) else {
             return "{}"

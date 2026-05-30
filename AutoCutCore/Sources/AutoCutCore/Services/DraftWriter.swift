@@ -2,6 +2,7 @@ import Foundation
 
 public struct DraftWriter: Sendable {
     public static let backupFileName = "draft_info.autocut.bak.json"
+    static let materialImportSubpath = "material/import"
 
     private let settings: AppSettings
 
@@ -37,12 +38,18 @@ public struct DraftWriter: Sendable {
         }
         try FileManager.default.createDirectory(at: draftFolder, withIntermediateDirectories: true)
 
+        let resolvedVideoMetadata = try copyVideosIntoDraftFolder(
+            draftFolder: draftFolder,
+            videoMetadata: videoMetadata
+        )
+
         var draftInfo = template
         draftInfo["id"] = draftID
         draftInfo["name"] = folderName
         draftInfo["duration"] = Microseconds.fromMs(plan.totalDurationMs)
+        applyMaterialSaveMode(&draftInfo)
 
-        let built = try buildDraftContent(plan: plan, videoMetadata: videoMetadata)
+        let built = try buildDraftContent(plan: plan, videoMetadata: resolvedVideoMetadata)
         var materials = draftInfo["materials"] as? [String: Any] ?? [:]
         materials.merge(built.materials) { _, new in new }
         draftInfo["materials"] = materials
@@ -57,7 +64,7 @@ public struct DraftWriter: Sendable {
         try JSONDictionary.write(draftInfo, to: draftInfoURL)
         try JSONDictionary.write(draftInfo, to: template2URL)
 
-        let materialsSize = videoMetadata.values.reduce(Int64(0)) { partial, meta in
+        let materialsSize = resolvedVideoMetadata.values.reduce(Int64(0)) { partial, meta in
             partial + fileSize(at: meta.path)
         }
 
@@ -120,6 +127,12 @@ public struct DraftWriter: Sendable {
         let rootURL = URL(fileURLWithPath: rootPath, isDirectory: true)
 
         draftInfo["duration"] = Microseconds.fromMs(plan.totalDurationMs)
+        applyMaterialSaveMode(&draftInfo)
+
+        let resolvedVideoMetadata = try copyVideosIntoDraftFolder(
+            draftFolder: existingFolder,
+            videoMetadata: videoMetadata
+        )
 
         let existingTracks = draftInfo["tracks"] as? [[String: Any]] ?? []
         let preservedTrackIDs = PreservedTrackIDs(
@@ -129,7 +142,7 @@ public struct DraftWriter: Sendable {
 
         let built = try buildDraftContent(
             plan: plan,
-            videoMetadata: videoMetadata,
+            videoMetadata: resolvedVideoMetadata,
             preservedTrackIDs: preservedTrackIDs
         )
         var materials = draftInfo["materials"] as? [String: Any] ?? [:]
@@ -144,7 +157,7 @@ public struct DraftWriter: Sendable {
         try JSONDictionary.write(draftInfo, to: draftInfoURL)
         try JSONDictionary.write(draftInfo, to: template2URL)
 
-        let materialsSize = videoMetadata.values.reduce(Int64(0)) { partial, meta in
+        let materialsSize = resolvedVideoMetadata.values.reduce(Int64(0)) { partial, meta in
             partial + fileSize(at: meta.path)
         }
 
@@ -467,6 +480,94 @@ public struct DraftWriter: Sendable {
         guard FileManager.default.fileExists(atPath: sourcePath) else {
             throw AutoCutError.fileNotFound(sourcePath)
         }
+    }
+
+    private func applyMaterialSaveMode(_ draftInfo: inout [String: Any]) {
+        var config = draftInfo["config"] as? [String: Any] ?? [:]
+        config["material_save_mode"] = 1
+        draftInfo["config"] = config
+    }
+
+    private func materialImportFolder(in draftFolder: URL) -> URL {
+        draftFolder.appendingPathComponent(Self.materialImportSubpath, isDirectory: true)
+    }
+
+    private func copyVideosIntoDraftFolder(
+        draftFolder: URL,
+        videoMetadata: [String: VideoAssetMetadata]
+    ) throws -> [String: VideoAssetMetadata] {
+        let importFolder = materialImportFolder(in: draftFolder)
+        try FileManager.default.createDirectory(at: importFolder, withIntermediateDirectories: true)
+
+        let importPrefix = importFolder.path + "/"
+        var copiedPaths: [String: String] = [:]
+        var resolved: [String: VideoAssetMetadata] = [:]
+
+        for (key, meta) in videoMetadata {
+            try validateSourcePath(meta.path)
+
+            let draftPath: String
+            if meta.path.hasPrefix(importPrefix) {
+                draftPath = meta.path
+            } else if let existing = copiedPaths[meta.path] {
+                draftPath = existing
+            } else {
+                let destination = importDestinationURL(
+                    sourcePath: meta.path,
+                    fileName: meta.fileName,
+                    importFolder: importFolder
+                )
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(atPath: meta.path, toPath: destination.path)
+                draftPath = destination.path
+                copiedPaths[meta.path] = draftPath
+            }
+
+            resolved[key] = VideoAssetMetadata(
+                path: draftPath,
+                fileName: meta.fileName,
+                durationUs: meta.durationUs,
+                width: meta.width,
+                height: meta.height,
+                hasAudio: meta.hasAudio
+            )
+        }
+
+        return resolved
+    }
+
+    private func importDestinationURL(
+        sourcePath: String,
+        fileName: String,
+        importFolder: URL
+    ) -> URL {
+        let sanitized = sanitizeImportFileName(fileName.isEmpty ? URL(fileURLWithPath: sourcePath).lastPathComponent : fileName)
+        let primary = importFolder.appendingPathComponent(sanitized)
+        guard FileManager.default.fileExists(atPath: primary.path) else {
+            return primary
+        }
+
+        let stem = (sanitized as NSString).deletingPathExtension
+        let ext = (sanitized as NSString).pathExtension
+        let suffix = String(format: "%08x", stablePathHash(sourcePath))
+        let deduped = ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)"
+        return importFolder.appendingPathComponent(deduped)
+    }
+
+    private func sanitizeImportFileName(_ fileName: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>")
+        let cleaned = fileName.components(separatedBy: invalid).joined(separator: "_")
+        return cleaned.isEmpty ? "video.mov" : cleaned
+    }
+
+    private func stablePathHash(_ path: String) -> UInt32 {
+        var hash: UInt32 = 5381
+        for byte in path.utf8 {
+            hash = ((hash &<< 5) &+ hash) &+ UInt32(byte)
+        }
+        return hash
     }
 
     private func fileSize(at path: String) -> Int64 {
