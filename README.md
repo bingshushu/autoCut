@@ -23,6 +23,18 @@ macOS 原生应用：输入口播脚本 + 拖入视频，自动转写、对齐�
 
 ### 1. 构建并运行（开发）
 
+**Xcode（推荐）**
+
+```bash
+open AutoCut.xcodeproj    # Scheme: AutoCut → Run
+```
+
+`AutoCut.xcodeproj` 使用 Xcode 16 的**文件夹同步**（`PBXFileSystemSynchronizedRootGroup`），直接跟踪 `AutoCut/Sources/AutoCut/` 目录——**新增/移动 Swift 文件会自动参与编译**，无需改工程配置。核心库 `AutoCutCore` 仍由同目录下的 `Package.swift` 自动扫源。
+
+> 请打开 **`AutoCut.xcodeproj`**，不要对 `Package.swift` 点 Run（SPM 可执行目标是裸二进制，缺 App Bundle，SwiftUI 会报 bundle identifier 错误）。
+
+**命令行**
+
 ```bash
 cd /Users/sen/Documents/project/autoCut
 swift build
@@ -50,12 +62,14 @@ open dist/AutoCut.app
 
 ```
 autoCut/
-├── Package.swift              # SwiftPM 工程
+├── Package.swift              # SwiftPM：AutoCutCore 自动扫源 + 命令行 AutoCut
+├── AutoCut.xcodeproj          # Xcode App 工程（文件夹同步，Swift 源文件自动纳入）
 ├── AutoCutCore/               # 核心逻辑（脚本解析、对齐、草稿写入）
 ├── AutoCut/                   # SwiftUI macOS 应用
+│   ├── Info.plist             # App Bundle 标识
 │   ├── Sources/AutoCut/
 │   └── Resources/draft_template.json
-├── scripts/build-app.sh       # 打包 .app
+├── scripts/build-app.sh       # 打包 dist/AutoCut.app
 └── 短视频带货脚本.md           # 脚本文档库
 ```
 

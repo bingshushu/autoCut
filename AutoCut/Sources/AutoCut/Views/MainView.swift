@@ -322,9 +322,11 @@ struct VideoDropZone: View {
 }
 
 #if DEBUG
-#Preview {
-    let store = SettingsStore()
-    return MainView(settingsStore: store)
-        .environmentObject(store)
+struct MainView_Previews: PreviewProvider {
+    static var previews: some View {
+        let store = SettingsStore()
+        return MainView(settingsStore: store)
+            .environmentObject(store)
+    }
 }
 #endif

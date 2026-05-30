@@ -249,28 +249,30 @@ struct PipelineStepsView: View {
 }
 
 #if DEBUG
-#Preview {
-    PipelineStepsView(
-        steps: [
-            PipelineStepReport(
-                id: .transcribe,
-                status: .running,
-                summary: "Paraformer 转写 42%",
-                progress: 0.42,
-                substeps: [
-                    PipelineSubstep(message: "正在从 HuggingFace 下载"),
-                    PipelineSubstep(message: "下载 42% (120/280)"),
-                ]
-            ),
-        ],
-        runFolder: nil,
-        expandedStepID: .constant(.transcribe),
-        alignmentSource: nil,
-        onRevealArtifact: { _ in },
-        onOpenRunFolder: {},
-        onOpenRunLog: {}
-    )
-    .padding()
-    .frame(width: 520)
+struct PipelineStepsView_Previews: PreviewProvider {
+    static var previews: some View {
+        PipelineStepsView(
+            steps: [
+                PipelineStepReport(
+                    id: .transcribe,
+                    status: .running,
+                    summary: "Paraformer 转写 42%",
+                    progress: 0.42,
+                    substeps: [
+                        PipelineSubstep(message: "正在从 HuggingFace 下载"),
+                        PipelineSubstep(message: "下载 42% (120/280)"),
+                    ]
+                ),
+            ],
+            runFolder: nil,
+            expandedStepID: .constant(.transcribe),
+            alignmentSource: nil,
+            onRevealArtifact: { _ in },
+            onOpenRunFolder: {},
+            onOpenRunLog: {}
+        )
+        .padding()
+        .frame(width: 520)
+    }
 }
 #endif

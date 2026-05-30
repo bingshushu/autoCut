@@ -22,6 +22,14 @@ let package = Package(
             path: "AutoCut/Sources/AutoCut",
             resources: [
                 .process("../../Resources"),
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "AutoCut/Info.plist",
+                ], .when(platforms: [.macOS])),
             ]
         ),
         .testTarget(
